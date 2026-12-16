@@ -202,6 +202,16 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
                     onCreate(null)
                     getMapAsync { map: MapLibreMap ->
                         mapRef = map
+                        // Position the MapLibre compass cleanly below the top-right audio button (no overlap)
+                        val density = ctx.resources.displayMetrics.density
+                        map.uiSettings.isCompassEnabled = true
+                        map.uiSettings.setCompassFadeFacingNorth(true)
+                        map.uiSettings.setCompassMargins(
+                            0,
+                            (64 * density).toInt(),
+                            (10 * density).toInt(),
+                            0,
+                        )
                         map.setStyle(Style.Builder().fromUri(OSM_STYLE_URL)) { loaded ->
                             MarkIconBitmaps.register(ctx, loaded)
                             style = loaded
