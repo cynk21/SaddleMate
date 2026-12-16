@@ -143,6 +143,7 @@ data class CockpitState(
     /** Conversational AI Riding Companion state (Premium module `:ai-companion`). */
     val companionTurns: List<CompanionTurn> = emptyList(),
     val companionPendingAction: CompanionAction? = null,
+    val companionAttachedPhoto: android.graphics.Bitmap? = null,
     val companionListening: Boolean = false,
     val companionThinking: Boolean = false,
     /** Dynamic region & Home Stable offline pack state. */
@@ -871,21 +872,28 @@ class RideViewModel @Inject constructor(
         announce(answer)
     }
 
+    /** Attaches or clears a camera/gallery photo to send with the next AI Companion question. */
+    fun setCompanionPhoto(photo: android.graphics.Bitmap?) {
+        _state.value = _state.value.copy(companionAttachedPhoto = photo)
+    }
+
     /**
      * Conversational AI Riding Companion (`:ai-companion` Premium module).
-     * Uses Gemini 3.8 Flash with full horse + live ride context, detects spoken app-control actions
-     * (set pin/warning, hide route, delete last/named ride, pause/resume, navi, feedback), and holds
-     * any action in `companionPendingAction` until the rider confirms by touch.
+     * Uses Gemini 3.8 Flash with Google Search Grounding, multimodal photo analysis (e.g. toxic plant check),
+     * full horse + live ride context, and touch-confirmed app actions.
      */
     fun askAiCompanion(rawQuestion: String) {
         if (!companionEntitlement.isUnlocked) return
+        val photo = _state.value.companionAttachedPhoto
         val cleanQuestion = TranscriptPolisher.polish(rawQuestion)
-        if (cleanQuestion.isBlank()) return
+        if (cleanQuestion.isBlank() && photo == null) return
 
-        val riderTurn = CompanionTurn(fromRider = true, text = cleanQuestion)
+        val displayQuestion = cleanQuestion.ifBlank { "Foto prüfen (Pflanze / Hinweis)" }
+        val riderTurn = CompanionTurn(fromRider = true, text = displayQuestion, attachedPhoto = photo)
         _state.value = _state.value.copy(
             companionTurns = _state.value.companionTurns + riderTurn,
             companionPendingAction = null,
+            companionAttachedPhoto = null,
             companionThinking = true,
             companionListening = false,
         )
@@ -895,10 +903,11 @@ class RideViewModel @Inject constructor(
             val recentRides = runCatching { repository.observeRides().first() }.getOrDefault(emptyList())
                 .filterNot { it.id == repository.voicePinRideId }
             val ctx = buildCompanionContext(st, recentRides)
-            val offlineHint = offlineQaAnswer(cleanQuestion)
+            val offlineHint = if (photo == null) offlineQaAnswer(cleanQuestion) else null
             val reply = aiCompanion.askWithActions(
                 riderMessage = cleanQuestion,
                 context = ctx,
+                photo = photo,
                 offlineFallbackAnswer = offlineHint,
             )
             // Enrich destructive delete actions with the real matched ride name/date before asking for touch confirmation

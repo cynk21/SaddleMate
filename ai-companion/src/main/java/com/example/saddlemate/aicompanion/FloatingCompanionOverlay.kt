@@ -1,11 +1,20 @@
 package com.example.saddlemate.aicompanion
 
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -26,12 +36,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
@@ -54,11 +67,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -70,18 +88,20 @@ import kotlin.math.roundToInt
  *
  * - Always reachable from every screen (Karte, Planer, Ritt, Ritte, Pferd, Feedback).
  * - Can be dragged smoothly to any comfortable position on screen (clamped within screen bounds).
- * - Tap opens the conversational voice & text companion overlay with touch-confirmation cards
- *   for voice-triggered app actions (add pin/warning, hide route, delete ride, pause/navi).
+ * - Supports live web research (Google Search Grounding with clickable sources), camera/gallery
+ *   photo upload (e.g. toxic plant check), and voice-controlled app actions with touch confirmation.
  */
 @Composable
 fun FloatingCompanionOverlay(
     entitlement: CompanionEntitlement,
     turns: List<CompanionTurn>,
     pendingAction: CompanionAction? = null,
+    attachedPhoto: Bitmap? = null,
     listening: Boolean,
     thinking: Boolean,
     onStartVoiceInput: () -> Unit,
     onSendText: (String) -> Unit,
+    onAttachPhoto: (Bitmap?) -> Unit = {},
     onConfirmAction: (CompanionAction) -> Unit = {},
     onDismissAction: () -> Unit = {},
     onResetChat: () -> Unit,
@@ -175,11 +195,13 @@ fun FloatingCompanionOverlay(
             entitlement = entitlement,
             turns = turns,
             pendingAction = pendingAction,
+            attachedPhoto = attachedPhoto,
             listening = listening,
             thinking = thinking,
             onDismiss = { sheetOpen = false },
             onStartVoiceInput = onStartVoiceInput,
             onSendText = onSendText,
+            onAttachPhoto = onAttachPhoto,
             onConfirmAction = onConfirmAction,
             onDismissAction = onDismissAction,
             onResetChat = onResetChat,
@@ -192,17 +214,37 @@ private fun CompanionConversationDialog(
     entitlement: CompanionEntitlement,
     turns: List<CompanionTurn>,
     pendingAction: CompanionAction?,
+    attachedPhoto: Bitmap?,
     listening: Boolean,
     thinking: Boolean,
     onDismiss: () -> Unit,
     onStartVoiceInput: () -> Unit,
     onSendText: (String) -> Unit,
+    onAttachPhoto: (Bitmap?) -> Unit,
     onConfirmAction: (CompanionAction) -> Unit,
     onDismissAction: () -> Unit,
     onResetChat: () -> Unit,
 ) {
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview(),
+    ) { bmp: Bitmap? ->
+        if (bmp != null) onAttachPhoto(bmp)
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bmp = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            if (bmp != null) onAttachPhoto(bmp)
+        }
+    }
 
     LaunchedEffect(turns.size) {
         if (turns.isNotEmpty()) {
@@ -217,7 +259,7 @@ private fun CompanionConversationDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(min = 320.dp, max = 600.dp),
+                .heightIn(min = 340.dp, max = 630.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             tonalElevation = 6.dp,
@@ -225,7 +267,7 @@ private fun CompanionConversationDialog(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Header
                 Row(
@@ -249,7 +291,7 @@ private fun CompanionConversationDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "${entitlement.planLabel} · Gemini 3.8 Flash",
+                                "${entitlement.planLabel} · Gemini 3.8 + Web & Foto",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -283,7 +325,7 @@ private fun CompanionConversationDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "Der persönliche KI-Reitbegleiter im Ohr (Pferdewissen, Sprachsteuerung & freie Unterhaltung auf Handy und Smartwatch) ist Teil der Premium-Variante.",
+                                "Der persönliche KI-Reitbegleiter im Ohr (Pferdewissen, Web-Recherche, Giftpflanzen-Foto-Check & Sprachsteuerung auf Handy und Smartwatch) ist Teil der Premium-Variante.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             OutlinedButton(onClick = onDismiss) { Text("Verstanden") }
@@ -302,12 +344,14 @@ private fun CompanionConversationDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "Sprich einfach los – Fragen & Sprach-Aktionen!",
+                                    "Sprache, Foto-Check & Live-Web-Recherche",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "Z.B. „Setze einen Pin: Baum liegt quer“, „Route ausblenden“, „Letzten Ritt löschen“, „Ritt pausieren“ oder jede Frage rund ums Pferd & Alltag. Aktionen werden erst nach deinem Tipp ausgeführt.",
+                                    "• Foto machen: „Ist diese Pflanze giftig für Pferde?“\n" +
+                                        "• Web-Suche: Aktuelle Fragen zu Pferden, Wetter, Orten & Alltag\n" +
+                                        "• Steuerung: „Pin setzen“, „Route ausblenden“, „Letzten Ritt löschen“ (erst nach Touch-Bestätigung)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -328,17 +372,107 @@ private fun CompanionConversationDialog(
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant
                                 }
-                                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = align) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = align,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
                                         color = bubbleColor,
                                     ) {
-                                        Text(
-                                            text = turn.text,
+                                        Column(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            turn.attachedPhoto?.let { bmp ->
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Hochgeladenes Foto",
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(0.75f)
+                                                        .height(120.dp)
+                                                        .clip(RoundedCornerShape(12.dp)),
+                                                    contentScale = ContentScale.Crop,
+                                                )
+                                            }
+                                            Text(text = turn.text, style = MaterialTheme.typography.bodyMedium)
+                                            if (turn.sources.isNotEmpty()) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    turn.sources.forEach { src ->
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            modifier = Modifier.clickable {
+                                                                runCatching {
+                                                                    context.startActivity(
+                                                                        Intent(Intent.ACTION_VIEW, Uri.parse(src.url)),
+                                                                    )
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Filled.Public,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(13.dp),
+                                                            )
+                                                            Text(
+                                                                text = src.title,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Attached photo preview before sending (e.g. plant/trail photo)
+                    attachedPhoto?.let { bmp ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Foto-Vorschau",
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Foto bereit zur Analyse",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "Jetzt sprechen, Frage tippen oder direkt prüfen",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onSendText("Ist das auf dem Foto giftig oder gefährlich für mein Pferd?") },
+                                    enabled = !thinking,
+                                ) { Text("Prüfen") }
+                                IconButton(onClick = { onAttachPhoto(null) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Foto entfernen", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -353,24 +487,65 @@ private fun CompanionConversationDialog(
                         )
                     }
 
-                    // Big voice CTA for in-saddle / watch-first usage
-                    Button(
-                        onClick = onStartVoiceInput,
-                        enabled = !thinking,
+                    // Voice CTA + Camera / Gallery photo buttons
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            if (listening) Icons.Filled.GraphicEq else Icons.Filled.Mic,
-                            contentDescription = null,
-                        )
-                        Text(
-                            when {
-                                listening -> " Ich höre zu …"
-                                thinking -> " Reitbegleiter denkt nach …"
-                                else -> " Jetzt sprechen"
+                        Button(
+                            onClick = onStartVoiceInput,
+                            enabled = !thinking,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Icon(
+                                if (listening) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                                contentDescription = null,
+                            )
+                            Text(
+                                when {
+                                    listening -> " Höre zu …"
+                                    thinking -> " Denkt …"
+                                    attachedPhoto != null -> " Zum Foto fragen"
+                                    else -> " Jetzt sprechen"
+                                },
+                            )
+                        }
+                        Surface(
+                            onClick = { cameraLauncher.launch(null) },
+                            enabled = !thinking,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.CameraAlt,
+                                    contentDescription = "Foto aufnehmen",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
                             },
-                        )
+                            enabled = !thinking,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.PhotoLibrary,
+                                    contentDescription = "Foto aus Galerie wählen",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
                     }
 
                     // Quick text input row
@@ -382,7 +557,11 @@ private fun CompanionConversationDialog(
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { draft = it },
-                            placeholder = { Text("Oder Befehl / Frage eintippen…") },
+                            placeholder = {
+                                Text(
+                                    if (attachedPhoto != null) "Frage zum Foto…" else "Oder Frage / Befehl eintippen…",
+                                )
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
@@ -390,12 +569,12 @@ private fun CompanionConversationDialog(
                         IconButton(
                             onClick = {
                                 val q = draft.trim()
-                                if (q.isNotEmpty()) {
+                                if (q.isNotEmpty() || attachedPhoto != null) {
                                     draft = ""
                                     onSendText(q)
                                 }
                             },
-                            enabled = draft.isNotBlank() && !thinking,
+                            enabled = (draft.isNotBlank() || attachedPhoto != null) && !thinking,
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden")
                         }

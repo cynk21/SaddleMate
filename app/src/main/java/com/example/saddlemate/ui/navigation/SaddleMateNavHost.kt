@@ -212,6 +212,7 @@ fun SaddleMateNavHost() {
             entitlement = rideViewModel.companionEntitlement,
             turns = rideState.companionTurns,
             pendingAction = rideState.companionPendingAction,
+            attachedPhoto = rideState.companionAttachedPhoto,
             listening = rideState.companionListening,
             thinking = rideState.companionThinking,
             onStartVoiceInput = {
@@ -224,6 +225,7 @@ fun SaddleMateNavHost() {
                 }
             },
             onSendText = rideViewModel::askAiCompanion,
+            onAttachPhoto = rideViewModel::setCompanionPhoto,
             onConfirmAction = rideViewModel::confirmAiAction,
             onDismissAction = rideViewModel::dismissAiAction,
             onResetChat = rideViewModel::resetAiCompanionChat,

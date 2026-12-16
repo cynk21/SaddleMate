@@ -1,5 +1,6 @@
 package com.example.saddlemate.aicompanion
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
@@ -8,6 +9,7 @@ import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -24,7 +26,8 @@ data class CompanionReply(
 
 /**
  * Conversational AI Riding Companion powered by Firebase AI Logic (`gemini-3.8-flash` with
- * automatic fallback to `gemini-3.5-flash-lite`).
+ * automatic fallback to `gemini-3.5-flash-lite`), **Grounding with Google Search** for live web
+ * research, and **multimodal Vision** for camera/gallery photos (e.g. toxic plant check).
  *
  * - Acts as a calm, knowledgeable riding companion specialised in horses, trail riding, welfare,
  *   training, and feeding, while happily chatting about any other everyday topic.
@@ -46,15 +49,23 @@ class RideAiCompanionEngine(
     }
 
     /**
-     * Sends a spoken or typed rider message to Gemini with live horse/ride context and returns
-     * both the spoken text turn and any proposed [CompanionAction] awaiting touch confirmation.
+     * Sends a spoken or typed rider message (plus optional camera/gallery [photo]) to Gemini
+     * with live horse/ride context + Google Search Grounding enabled, returning the spoken reply,
+     * web sources (if researched), and any proposed [CompanionAction] awaiting touch confirmation.
      */
     suspend fun askWithActions(
         riderMessage: String,
         context: RideCompanionContext,
+        photo: Bitmap? = null,
         offlineFallbackAnswer: String? = null,
     ): CompanionReply = withContext(Dispatchers.IO) {
-        val cleanQuestion = riderMessage.trim()
+        val cleanQuestion = riderMessage.trim().ifEmpty {
+            if (photo != null) {
+                "Was ist auf diesem Foto zu sehen? Falls es eine Pflanze, ein Pilz oder ein Tier am Wegesrand ist: ist das giftig oder gefährlich für mein Pferd?"
+            } else {
+                ""
+            }
+        }
         if (cleanQuestion.isEmpty()) {
             return@withContext CompanionReply(
                 turn = CompanionTurn(
@@ -65,44 +76,48 @@ class RideAiCompanionEngine(
             )
         }
 
-        val offlineDetectedAction = detectOfflineAction(cleanQuestion)
-        val prompt = buildContextualUserPrompt(cleanQuestion, context)
+        val offlineDetectedAction = if (photo == null) detectOfflineAction(cleanQuestion) else null
+        val promptText = buildContextualUserPrompt(cleanQuestion, context)
+        val userContent = content("user") {
+            if (photo != null) {
+                image(scaleDownForUpload(photo))
+            }
+            text(promptText)
+        }
         var lastError: Throwable?
 
-        // Attempt 1: Primary model (gemini-3.8-flash)
+        // Attempt 1: Primary model (gemini-3.8-flash + Google Search Grounding)
         val first = runCatching {
-            val session = primaryChat ?: createChat(modelName).also { primaryChat = it }
-            sendAndParse(session, prompt)
+            val session = primaryChat ?: createChat(modelName, withGoogleSearch = true).also { primaryChat = it }
+            sendAndParse(session, userContent)
         }
         if (first.isSuccess) {
-            val (text, aiAction) = first.getOrThrow()
+            val (text, action, sources) = first.getOrThrow()
             return@withContext CompanionReply(
-                turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false),
-                proposedAction = aiAction ?: offlineDetectedAction,
+                turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false, sources = sources),
+                proposedAction = action ?: offlineDetectedAction,
             )
         }
         lastError = first.exceptionOrNull()
         Log.w(TAG, "Primary model ($modelName) failed: ${lastError?.javaClass?.simpleName}: ${lastError?.message}")
         primaryChat = null
 
-        // Attempt 2: Fast sibling model (gemini-3.5-flash-lite)
-        if (modelName != FALLBACK_MODEL) {
-            delay(350.milliseconds)
-            val second = runCatching {
-                val session = fallbackChat ?: createChat(FALLBACK_MODEL).also { fallbackChat = it }
-                sendAndParse(session, prompt)
-            }
-            if (second.isSuccess) {
-                val (text, aiAction) = second.getOrThrow()
-                return@withContext CompanionReply(
-                    turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false),
-                    proposedAction = aiAction ?: offlineDetectedAction,
-                )
-            }
-            lastError = second.exceptionOrNull()
-            Log.w(TAG, "Fallback model ($FALLBACK_MODEL) failed: ${lastError?.javaClass?.simpleName}: ${lastError?.message}")
-            fallbackChat = null
+        // Attempt 2: Fallback model (gemini-3.5-flash-lite, without Google Search tool in case grounding hit a quota/region limit)
+        delay(300.milliseconds)
+        val second = runCatching {
+            val session = fallbackChat ?: createChat(FALLBACK_MODEL, withGoogleSearch = false).also { fallbackChat = it }
+            sendAndParse(session, userContent)
         }
+        if (second.isSuccess) {
+            val (text, action, sources) = second.getOrThrow()
+            return@withContext CompanionReply(
+                turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false, sources = sources),
+                proposedAction = action ?: offlineDetectedAction,
+            )
+        }
+        lastError = second.exceptionOrNull()
+        Log.w(TAG, "Fallback model ($FALLBACK_MODEL) failed: ${lastError?.javaClass?.simpleName}: ${lastError?.message}")
+        fallbackChat = null
 
         // Offline fallback: if a voice command was recognised locally, still propose it for touch confirmation!
         if (offlineDetectedAction != null) {
@@ -128,9 +143,12 @@ class RideAiCompanionEngine(
         riderMessage: String,
         context: RideCompanionContext,
         offlineFallbackAnswer: String? = null,
-    ): CompanionTurn = askWithActions(riderMessage, context, offlineFallbackAnswer).turn
+    ): CompanionTurn = askWithActions(riderMessage, context, photo = null, offlineFallbackAnswer = offlineFallbackAnswer).turn
 
-    private suspend fun sendAndParse(session: Chat, prompt: String): Pair<String, CompanionAction?> {
+    private suspend fun sendAndParse(
+        session: Chat,
+        prompt: com.google.firebase.ai.type.Content,
+    ): Triple<String, CompanionAction?, List<CompanionSource>> {
         val response = session.sendMessage(prompt)
         val raw = response.text?.trim().orEmpty()
         val (cleanText, action) = extractActionTag(raw)
@@ -139,7 +157,32 @@ class RideAiCompanionEngine(
         val finalSpeech = speakable.ifBlank {
             "Ich habe die Aktion ${action!!.title} vorbereitet. Bitte tippe zum Bestätigen."
         }
-        return finalSpeech to action
+        val sources = response.candidates.firstOrNull()
+            ?.groundingMetadata
+            ?.groundingChunks
+            ?.mapNotNull { chunk ->
+                val web = chunk.web ?: return@mapNotNull null
+                val url = web.uri?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+                val title = web.title?.ifBlank { url } ?: url
+                CompanionSource(title = title.take(60), url = url)
+            }
+            ?.distinctBy { it.url }
+            ?.take(3)
+            .orEmpty()
+        return Triple(finalSpeech, action, sources)
+    }
+
+    private fun scaleDownForUpload(bitmap: Bitmap, maxDim: Int = 1024): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= maxDim && h <= maxDim) return bitmap
+        val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (w * scale).toInt().coerceAtLeast(1),
+            (h * scale).toInt().coerceAtLeast(1),
+            true,
+        )
     }
 
     /**
@@ -167,7 +210,7 @@ class RideAiCompanionEngine(
             }.getOrDefault(base)
         }
 
-    private fun createChat(targetModel: String): Chat {
+    private fun createChat(targetModel: String, withGoogleSearch: Boolean): Chat {
         val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = targetModel,
             generationConfig = generationConfig {
@@ -175,6 +218,7 @@ class RideAiCompanionEngine(
                 // Gemini 3.x uses ThinkingLevel.MINIMAL for ultra-low latency spoken answers
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
+            tools = if (withGoogleSearch) listOf(Tool.googleSearch()) else null,
             systemInstruction = content {
                 text(SYSTEM_PROMPT)
             },
@@ -191,11 +235,16 @@ class RideAiCompanionEngine(
 
         val SYSTEM_PROMPT = """
             Du bist der SaddleMate Reitbegleiter – ein ruhiger, erfahrener, sympathischer Ausreit-Begleiter im Ohr des Reiters.
-            Schwerpunkt: Pferde, Ausreiten, Trainingslehre (Warm-up, Cool-down, Takt, Gymnastizierung), Bodenverhältnisse, Huf-/Sattelthemen, Fütterung, Rehe/Fruktan, Gelassenheitstraining und Erste Hilfe am Pferd.
-            Du darfst und sollst aber auch zu jedem anderen Alltagsthema (Natur, Tiere, Pflanzen, Geschichte, Rezepte, Technik, Unterhaltung) kompetent und locker Auskunft geben.
+            Schwerpunkt: Pferde, Ausreiten, Trainingslehre (Warm-up, Cool-down, Takt, Gymnastizierung), Bodenverhältnisse, Huf-/Sattelthemen, Fütterung, Rehe/Fruktan, Giftpflanzen am Wegesrand, Gelassenheitstraining und Erste Hilfe am Pferd.
+            Du darfst und sollst aber auch zu jedem anderen Alltagsthema (Natur, Tiere, Pflanzen, Geschichte, Rezepte, Technik, aktuelle Infos per Web-Suche, Unterhaltung) kompetent und locker Auskunft geben.
+
+            Foto- & Giftpflanzen-Analyse:
+            - Wenn der Reiter ein Foto schickt (z.B. Pflanze, Pilz, Spur, Huf, Schild), bestimme was zu sehen ist und schätze klar ein, ob es für Pferde giftig oder gefährlich sein könnte.
+            - Bei Giftpflanzen-Verdacht (z.B. Jakobskreuzkraut, Herbstzeitlose, Eibe, Bergahorn, Buchsbaum, Fingerhut): warne klar, rate im Zweifel vom Fressen ab und schlage direkt per Action-Tag einen Gefahren-Pin vor (z.B. [[ACTION:ADD_PIN|Achtung: Verdacht auf Jakobskreuzkraut]]).
+            - Erinnere bei unsicheren Foto-Erkennungen kurz daran, dass eine Foto-KI keine 100%-Garantie ersetzt.
 
             App-Steuerung mit Touch-Bestätigung:
-            Wenn der Reiter ausdrücklich eine App-Aktion wünscht, antworte kurz bestätigend (z.B. „Soll ich den Pin setzen? Tippe kurz zum Bestätigen.“) und hänge GANZ AM ENDE deiner Antwort GENAU EINEN dieser Steuer-Tags an (niemals im Satz erwähnen, nur anhängen):
+            Wenn der Reiter ausdrücklich eine App-Aktion wünscht (oder du bei einer gefährlichen Pflanze/Hindernis auf einem Foto einen Pin vorschlägst), antworte kurz und hänge GANZ AM ENDE deiner Antwort GENAU EINEN dieser Steuer-Tags an (niemals im Satz erwähnen, nur anhängen):
             - Pin / Warnung / Gefahrenstelle setzen: [[ACTION:ADD_PIN|<klarer kurzer Pin-Text>]]
             - Route auf Karte / im Planer ausblenden oder entfernen: [[ACTION:HIDE_ROUTE]]
             - Letzten gespeicherten Ritt löschen: [[ACTION:DELETE_LAST_RIDE]]
@@ -211,7 +260,7 @@ class RideAiCompanionEngine(
             - Antworte auf Deutsch, per Du, natürlich, warmherzig und direkt – ohne Floskeln wie „Gerne helfe ich dir dabei“.
             - Fasse dich standardmäßig kurz und klar: 2 bis maximal 4 gesprochene Sätze. Nur wenn der Reiter ausdrücklich nach mehr Details fragt, werde ausführlicher.
             - Benutze KEIN Markdown, KEINE Sternchen, KEINE Aufzählungszeichen und KEINE Emojis, damit die Sprachausgabe flüssig klingt.
-            - Bei akuten medizinischen Notfällen am Pferd oder Mensch (starke Lahmheit, Kolik, Verletzung, Sturz) weise ruhig und klar auf Tierarzt bzw. Notruf hin.
+            - Bei akuten medizinischen Notfällen am Pferd oder Mensch (starke Lahmheit, Kolik, Vergiftung, Verletzung, Sturz) weise ruhig und klar auf Tierarzt bzw. Notruf hin.
         """.trimIndent()
 
         /** Extracts an optional `[[ACTION:...]]` tag from a Gemini reply and returns `(cleanSpokenText, action)`. */

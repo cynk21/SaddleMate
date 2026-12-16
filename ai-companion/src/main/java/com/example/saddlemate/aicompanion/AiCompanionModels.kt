@@ -122,12 +122,20 @@ sealed class CompanionAction {
     }
 }
 
+/** Web source returned by Google Search grounding when Gemini researched live online. */
+data class CompanionSource(
+    val title: String,
+    val url: String,
+)
+
 /** Single turn in the conversational AI riding companion history. */
 data class CompanionTurn(
     val id: Long = System.nanoTime(),
     val fromRider: Boolean,
     val text: String,
     val offlineFallback: Boolean = false,
+    val attachedPhoto: android.graphics.Bitmap? = null,
+    val sources: List<CompanionSource> = emptyList(),
 )
 
 /** Premium / subscription entitlement gate for the AI Companion module. */
