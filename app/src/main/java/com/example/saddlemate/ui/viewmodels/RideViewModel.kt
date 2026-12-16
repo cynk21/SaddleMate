@@ -29,6 +29,7 @@ import com.example.saddlemate.aicompanion.RideCompanionContext
 import com.example.saddlemate.aicompanion.TranscriptPolisher
 import com.example.saddlemate.data.remote.CommunityRouteItem
 import com.example.saddlemate.data.remote.FirebaseSyncClient
+import com.example.saddlemate.data.remote.LiveWeatherClient
 import com.example.saddlemate.data.remote.NearbyTrailLoader
 import com.example.saddlemate.domain.HazardMarker
 import com.example.saddlemate.domain.HazardRadarEngine
@@ -221,6 +222,7 @@ class RideViewModel @Inject constructor(
     val companionEntitlement: CompanionEntitlement,
     private val firebaseSync: FirebaseSyncClient,
     private val regionCache: RegionCacheStore,
+    private val weatherClient: LiveWeatherClient,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CockpitState())
@@ -342,6 +344,9 @@ class RideViewModel @Inject constructor(
 
     fun selectHorse(id: String?) = settings.selectHorse(id)
 
+    @Volatile
+    private var liveTemperatureC: Double? = null
+
     /** Own position for the map, independent of a ride. Needs the location permission. */
     fun trackOwnPosition() {
         if (locationJob?.isActive == true) return
@@ -351,6 +356,10 @@ class RideViewModel @Inject constructor(
                 navigate(p)
                 if (!startupRegionChecked) {
                     startupRegionChecked = true
+                    viewModelScope.launch {
+                        weatherClient.fetchCurrent(p.lat, p.lon)
+                            .onSuccess { liveTemperatureC = it.temperatureC }
+                    }
                     evaluateRegionOnStartup(p)
                 }
             }
@@ -1452,7 +1461,7 @@ class RideViewModel @Inject constructor(
             currentSpeedKmh = speedKmh,
             gait = gait,
             radar = alerts,
-            welfare = welfareEngine.evaluate(analysis, horse, warmupMs, temperatureC = null),
+            welfare = welfareEngine.evaluate(analysis, horse, warmupMs, temperatureC = liveTemperatureC),
             trail = track.toList(),
             radarEvents = _state.value.radarEvents + newEvents,
             routeProgress = progress,
@@ -1511,7 +1520,7 @@ class RideViewModel @Inject constructor(
         if (!_state.value.running) return
         val analysis = telemetry.analyze(track.toList())
         val horse = _state.value.horse ?: return
-        val welfare: WelfareReport = welfareEngine.evaluate(analysis, horse, warmupMs, temperatureC = null)
+        val welfare: WelfareReport = welfareEngine.evaluate(analysis, horse, warmupMs, temperatureC = liveTemperatureC)
         // Same id as the one the service wrote the track under.
         val id = currentRideId ?: UUID.randomUUID().toString()
         rideStore.end()

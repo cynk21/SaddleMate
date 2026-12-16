@@ -37,7 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,10 +52,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
 import com.example.saddlemate.domain.Horse
 import com.example.saddlemate.domain.RiderProfile
+import com.example.saddlemate.domain.RiskLevel
 import com.example.saddlemate.domain.VitalMonitor
-import com.example.saddlemate.domain.WeatherConditions
 import com.example.saddlemate.domain.WeatherShield
 import com.example.saddlemate.domain.WeatherShieldReport
 import com.example.saddlemate.ui.components.MetricPill
@@ -66,13 +69,28 @@ import com.example.saddlemate.ui.components.StatusBadge
 import com.example.saddlemate.ui.icons.HorseIcons
 import com.example.saddlemate.ui.viewmodels.HorseUiState
 import com.example.saddlemate.ui.viewmodels.HorseViewModel
+import com.example.saddlemate.ui.viewmodels.RideViewModel
+import com.example.saddlemate.ui.viewmodels.WeatherUiState
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 
 @Composable
-fun WelfareScreen(viewModel: HorseViewModel = hiltViewModel()) {
+fun WelfareScreen(
+    viewModel: HorseViewModel = hiltViewModel(),
+    rideViewModel: RideViewModel = rideViewModelShared(),
+) {
     val state by viewModel.uiState.collectAsState()
+    val rideState by rideViewModel.state.collectAsState()
+    val ownPos = rideState.ownPosition
+
+    // Automatically refresh live weather once GPS lock arrives
+    LaunchedEffect(ownPos?.lat?.let { kotlin.math.round(it * 20.0) }, ownPos?.lon?.let { kotlin.math.round(it * 20.0) }) {
+        if (ownPos != null) {
+            viewModel.refreshWeather(ownPos.lat, ownPos.lon, "Aktueller Standort")
+        }
+    }
+
     WelfareContent(
         state = state,
         onSelect = viewModel::select,
@@ -84,6 +102,14 @@ fun WelfareScreen(viewModel: HorseViewModel = hiltViewModel()) {
         onRegisterEmail = viewModel::registerOrLinkEmail,
         onSignOut = viewModel::signOut,
         onSelectVoice = viewModel::selectVoice,
+        onRefreshWeather = {
+            if (ownPos != null) {
+                viewModel.refreshWeather(ownPos.lat, ownPos.lon, "Aktueller Standort")
+            } else {
+                viewModel.refreshWeather()
+            }
+        },
+        onAdjustWeather = viewModel::adjustWeatherManual,
     )
 }
 
@@ -99,21 +125,19 @@ fun WelfareContent(
     onRegisterEmail: (String, String) -> Unit = { _, _ -> },
     onSignOut: () -> Unit = {},
     onSelectVoice: (String) -> Unit = {},
+    onRefreshWeather: () -> Unit = {},
+    onAdjustWeather: (Double, Double, Boolean) -> Unit = { _, _, _ -> },
 ) {
     var editing by remember { mutableStateOf<Horse?>(null) }
     var addingHorse by remember { mutableStateOf(false) }
     var editingRider by remember { mutableStateOf(false) }
     var editingEmergency by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Horse?>(null) }
-    var tempC by remember { mutableDoubleStateOf(18.0) }
-    var humidityPct by remember { mutableIntStateOf(60) }
-    var nightMinC by remember { mutableDoubleStateOf(4.0) }
-    var sunny by remember { mutableStateOf(true) }
 
     val activeHorse = state.horses.firstOrNull { it.id == state.activeHorseId } ?: state.horses.firstOrNull()
-    val weatherReport = remember(tempC, humidityPct, nightMinC, sunny, activeHorse?.hasLaminitisHistory) {
+    val weatherReport = remember(state.weather.conditions, activeHorse?.hasLaminitisHistory) {
         WeatherShield.evaluate(
-            WeatherConditions(tempC, humidityPct, nightMinC, sunny),
+            state.weather.conditions,
             hasLaminitisHistory = activeHorse?.hasLaminitisHistory == true,
         )
     }
@@ -156,13 +180,12 @@ fun WelfareContent(
         }
 
         WeatherShieldCard(
-            tempC = tempC,
-            nightMinC = nightMinC,
-            sunny = sunny,
+            weather = state.weather,
             report = weatherReport,
-            onTempStep = { delta -> tempC = (tempC + delta).coerceIn(-5.0, 40.0) },
-            onNightStep = { delta -> nightMinC = (nightMinC + delta).coerceIn(-10.0, 25.0) },
-            onToggleSunny = { sunny = !sunny },
+            onRefresh = onRefreshWeather,
+            onTempStep = { delta -> onAdjustWeather(delta, 0.0, false) },
+            onNightStep = { delta -> onAdjustWeather(0.0, delta, false) },
+            onToggleSunny = { onAdjustWeather(0.0, 0.0, true) },
         )
 
         ManualPulseCounterCard()
@@ -492,26 +515,189 @@ private fun EmergencyContactCard(name: String, phone: String, onEdit: () -> Unit
 
 @Composable
 private fun WeatherShieldCard(
-    tempC: Double,
-    nightMinC: Double,
-    sunny: Boolean,
+    weather: WeatherUiState,
     report: WeatherShieldReport,
+    onRefresh: () -> Unit,
     onTempStep: (Double) -> Unit,
     onNightStep: (Double) -> Unit,
     onToggleSunny: () -> Unit,
 ) {
+    val cond = weather.conditions
+    var showSimulator by remember { mutableStateOf(false) }
+
+    val sourceText = when {
+        weather.loading -> "Lade Live-Wetter (Open-Meteo / DWD)…"
+        cond.isLiveWeather -> "${cond.locationLabel} · ${WeatherShield.wmoLabelGerman(cond.weatherCode)}"
+        else -> "${cond.locationLabel} (Simulation)"
+    }
+
     SectionCard(
-        title = "Fruktan- & Hitzestress-Ampel",
-        subtitle = "Hitze: ${report.heatRisk.name} (TSI ${"%.1f".format(report.thermalStressIndex)}) · Fruktan: ${report.fructanRisk.name}",
+        title = "Fruktan-Kalender & Hitzestress",
+        subtitle = sourceText,
         icon = Icons.Filled.WbSunny,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { onTempStep(-3.0) }) { Text("-3°C") }
-            OutlinedButton(onClick = { onTempStep(3.0) }) { Text("${tempC.toInt()}°C +3") }
-            OutlinedButton(onClick = { onNightStep(-3.0) }) { Text("Nacht ${nightMinC.toInt()}°") }
-            OutlinedButton(onClick = onToggleSunny) { Text(if (sunny) "Sonne" else "Wolken") }
+        // Two prominent color-coded traffic light tiles (Heat Stress + Fructan)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RiskTrafficTile(
+                title = "Hitzestress",
+                risk = report.heatRisk,
+                detail = "TSI ${"%.1f".format(report.thermalStressIndex)}",
+                modifier = Modifier.weight(1f),
+            )
+            RiskTrafficTile(
+                title = "Fruktan-Risiko",
+                risk = report.fructanRisk,
+                detail = if (cond.sunny) "Sonne + ${cond.nightMinTempC.toInt()}° Nacht" else "Bedeckt · ${cond.nightMinTempC.toInt()}° Nacht",
+                modifier = Modifier.weight(1f),
+            )
         }
-        report.warnings.forEach { w -> Text("• $w", style = MaterialTheme.typography.bodySmall) }
+
+        // Live meteorological measurements grid
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MetricPill(
+                label = "Aktuell",
+                value = "${"%.1f".format(cond.temperatureC)} °C",
+                modifier = Modifier.weight(1f),
+            )
+            MetricPill(
+                label = "Nacht-Min",
+                value = "${"%.1f".format(cond.nightMinTempC)} °C",
+                modifier = Modifier.weight(1f),
+            )
+            MetricPill(
+                label = "Feuchte",
+                value = "${cond.humidityPct} %",
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (report.fructanCalendarNote.isNotBlank()) {
+            Text(
+                "Kalender: ${report.fructanCalendarNote}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (report.grazingTip.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Weide-Tipp: ${report.grazingTip}",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        report.warnings.forEach { w ->
+            Text(
+                "• $w",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        weather.error?.let { err ->
+            Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        // Clean, evenly spaced action row (Live Refresh + optional Simulator toggle)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onRefresh,
+                enabled = !weather.loading,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                androidx.compose.material3.Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(if (weather.loading) " Lädt…" else " Live-Wetter")
+            }
+            OutlinedButton(
+                onClick = { showSimulator = !showSimulator },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(if (showSimulator) "Simulator aus" else "Was-wäre-wenn")
+            }
+        }
+
+        // Clean 2x2 grid for optional manual simulation (never cramped in one overflowing row)
+        if (showSimulator) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onTempStep(-3.0) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Tag -3°C") }
+                    OutlinedButton(
+                        onClick = { onTempStep(3.0) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Tag +3°C") }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onNightStep(-3.0) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Nacht -3°C") }
+                    OutlinedButton(
+                        onClick = onToggleSunny,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text(if (cond.sunny) "Auf Wolken" else "Auf Sonne") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RiskTrafficTile(
+    title: String,
+    risk: RiskLevel,
+    detail: String,
+    modifier: Modifier = Modifier,
+) {
+    val (bg, fg, label) = when (risk) {
+        RiskLevel.LOW -> Triple(Color(0xFFE8F5E9), Color(0xFF1B5E20), "Niedrig")
+        RiskLevel.MEDIUM -> Triple(Color(0xFFFFF8E1), Color(0xFFE65100), "Mittel")
+        RiskLevel.HIGH -> Triple(Color(0xFFFFEBEE), Color(0xFFB71C1C), "Hoch")
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.8f))
+            Text(label, style = MaterialTheme.typography.titleMedium, color = fg)
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.85f))
+        }
     }
 }
 

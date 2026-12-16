@@ -31,10 +31,11 @@ SaddleMate ist eine moderne, offline-fähige Android-App (Jetpack Compose, Mater
 - **Sichtbarkeit umschalten** (*Öffentlich* ↔ *Privat* direkt im Bearbeiten-Dialog – privat entfernt automatisch aus `communityRoutes`).
 - **Social-Media-Teilen** (Android Share-Sheet) sowie interaktive Strecken-Detailkarte.
 
-### 5. Reiter & Pferde (`WelfareScreen`)
+### 5. Reiter & Pferde (`WelfareScreen`, `LiveWeatherClient`, `WeatherShield`)
 - **Reiter-/Reiterinnen-Profil mit BMI & Grundumsatz** (Mifflin-St Jeor) für präzise Kalorienberechnung.
 - **Pferde-Steckbriefe** inkl. Foto, Rehe-Historie, Gewicht, Stockmaß und Hufschmied-Kilometerzähler.
-- **Fruktan- & Hitzestress-Ampel**, **15-Sekunden-Stall-Pulszähler**, **Sprach-Stimmen-Auswahl** (Google TTS HD-Online- & Offline-Stimmen mit Probehören) und **Firebase E-Mail/Passwort-Konto** (Handywechsel-Schutz).
+- **Live-Wetter & Fruktan-Kalender (Open-Meteo / DWD)**: Lädt automatisch die aktuelle Temperatur, Luftfeuchtigkeit, Nacht-Tiefsttemperatur, Sonneneinstrahlung und 24h-Niederschlag für den aktuellen Standort bzw. Heimat-Stall; bewertet **Hitzestress** (TSI) und **Fruktan-Risiko** inkl. jahreszeitlichem Fruktan-Kalender, Weide-Tipp (besonders für Rehe-Pferde) und aufklappbarem *Was-wäre-wenn*-Simulator. Die Live-Temperatur fließt auch direkt in den **Tierwohl-Wächter** während des Ritts ein.
+- **15-Sekunden-Stall-Pulszähler**, **Sprach-Stimmen-Auswahl** (Google TTS HD-Online- & Offline-Stimmen mit Probehören) und **Firebase E-Mail/Passwort-Konto** (Handywechsel-Schutz).
 
 ### 6. Feedback & Sprach-Pins (`FeedbackScreen`)
 - **Offline-Spracherkennung (Vosk)** für GPS-Sprach-Pins und App-Feedback – mit automatischer **Textglättung** (`TranscriptPolisher` offline für alle + Gemini-Feinschliff online) und automatischer Synchronisation in Cloud Firestore.
