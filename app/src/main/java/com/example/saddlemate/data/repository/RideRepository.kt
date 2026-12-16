@@ -179,13 +179,10 @@ class RideRepository @Inject constructor(
                 ),
             )
         }
-        val before = rideDao.events(rideId).size
         val saved = event.copy(id = 0, rideId = rideId, source = "MANUAL")
         rideDao.insertEvents(listOf(saved))
         val stored = rideDao.events(rideId).lastOrNull { it.timeMillis == saved.timeMillis } ?: saved
         firebaseSync.pushPin(stored, shareWithCommunity = true)
-        val after = rideDao.events(rideId).size
-        android.util.Log.i("PinDebug", "addNote ride=$rideId type=${event.type} label=${event.label} before=$before after=$after")
     }
 
     /** Hazards of a route. Only the Weinberg route has hazards so far. */

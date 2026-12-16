@@ -111,47 +111,55 @@ class SensorBridgeBLE @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun connectDevice(device: BluetoothDevice) {
-        _state.value = BleHrState(status = "Verbinde mit ${device.name ?: device.address}…")
-        gatt?.close()
-        gatt = device.connectGatt(
-            context,
-            false,
-            object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        _state.value = BleHrState(
-                            status = "Verbunden: ${device.name ?: "HR-Gurt"}",
-                            deviceName = device.name ?: device.address,
-                            connected = true,
-                        )
-                        g.discoverServices()
-                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        _state.value = BleHrState(status = "Gurt getrennt")
-                    }
-                }
-
-                override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-                    val hrChar = g.getService(HR_SERVICE_UUID)?.getCharacteristic(HR_CHAR_UUID) ?: return
-                    g.setCharacteristicNotification(hrChar, true)
-                    val cccd = hrChar.getDescriptor(CCCD_UUID) ?: return
-                    @Suppress("DEPRECATION")
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    g.writeDescriptor(cccd)
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-                    if (characteristic.uuid == HR_CHAR_UUID) {
-                        @Suppress("DEPRECATION")
-                        val bpm = parseHeartRateBpm(characteristic.value)
-                        if (bpm != null) {
-                            _state.value = _state.value.copy(bpm = bpm)
+        val label = runCatching { device.name }.getOrNull() ?: "HR-Gurt"
+        _state.value = BleHrState(status = "Verbinde mit $label…")
+        runCatching { gatt?.close() }
+        gatt = try {
+            device.connectGatt(
+                context,
+                false,
+                object : BluetoothGattCallback() {
+                    override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                        if (newState == BluetoothProfile.STATE_CONNECTED) {
+                            _state.value = BleHrState(
+                                status = "Verbunden: $label",
+                                deviceName = label,
+                                connected = true,
+                            )
+                            runCatching { g.discoverServices() }
+                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                            _state.value = BleHrState(status = "Gurt getrennt")
                         }
                     }
-                }
-            },
-        )
+
+                    override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                        val hrChar = g.getService(HR_SERVICE_UUID)?.getCharacteristic(HR_CHAR_UUID) ?: return
+                        runCatching {
+                            g.setCharacteristicNotification(hrChar, true)
+                            val cccd = hrChar.getDescriptor(CCCD_UUID) ?: return
+                            @Suppress("DEPRECATION")
+                            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                            @Suppress("DEPRECATION")
+                            g.writeDescriptor(cccd)
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+                        if (characteristic.uuid == HR_CHAR_UUID) {
+                            @Suppress("DEPRECATION")
+                            val bpm = parseHeartRateBpm(characteristic.value)
+                            if (bpm != null) {
+                                _state.value = _state.value.copy(bpm = bpm)
+                            }
+                        }
+                    }
+                },
+            )
+        } catch (_: SecurityException) {
+            _state.value = BleHrState(status = "Bluetooth-Verbindungsberechtigung fehlt")
+            null
+        }
     }
 
     /** Starts a realistic simulated Polar Equine HR stream for indoor testing without a strap. */

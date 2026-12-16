@@ -6,6 +6,7 @@ import com.example.saddlemate.data.local.RideEventEntity
 import com.example.saddlemate.domain.FeedbackStoryFormatter
 import com.example.saddlemate.domain.GeoPoint
 import com.example.saddlemate.domain.Horse
+import com.example.saddlemate.store.RideSettings
 import com.google.firebase.Firebase
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -57,7 +58,9 @@ data class CommunityRouteItem(
  *   across all riders.
  */
 @Singleton
-class FirebaseSyncClient @Inject constructor() {
+class FirebaseSyncClient @Inject constructor(
+    private val settings: RideSettings,
+) {
 
     fun observeAuthUser(): Flow<AuthUserInfo> = callbackFlow {
         val auth = runCatching { Firebase.auth }.getOrNull()
@@ -128,7 +131,12 @@ class FirebaseSyncClient @Inject constructor() {
         val auth = Firebase.auth
         val u = auth.currentUser ?: auth.signInAnonymously().await().user
             ?: throw IllegalStateException("Firebase-Anmeldung fehlgeschlagen.")
-        val author = u.email?.substringBefore('@')?.take(40)?.ifBlank { "Reiter" } ?: "Reiter"
+        // Privacy: never leak email prefixes publicly in communityRoutes. Use optional rider first name or "Reiter".
+        val profileFirstName = settings.riderProfile.value.name
+            .trim()
+            .substringBefore(' ')
+            .take(30)
+        val author = profileFirstName.ifBlank { "Reiter" }
         return u.uid to author
     }
 

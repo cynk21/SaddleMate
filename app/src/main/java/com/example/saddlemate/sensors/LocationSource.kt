@@ -47,8 +47,19 @@ class LocationSource @Inject constructor(
         }
         // Explicit main looper: the flow runs on a background dispatcher, which has no looper.
         // Passing null there crashes with "invalid null looper".
-        client.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
-        awaitClose { client.removeLocationUpdates(callback) }
+        // Catch SecurityException in case the rider revokes location permission at runtime.
+        val registered = try {
+            client.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
+            true
+        } catch (_: SecurityException) {
+            close()
+            false
+        }
+        awaitClose {
+            if (registered) {
+                runCatching { client.removeLocationUpdates(callback) }
+            }
+        }
     }
 
     private companion object {

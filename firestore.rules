@@ -218,6 +218,10 @@ service cloud.firestore {
         isValidNonNegNumber(data.createdAtMillis);
     }
 
+    function isOwnedPrefixedDocId(docId) {
+      return isAuthenticated() && docId.matches('^' + request.auth.uid + '_[A-Za-z0-9._-]+$');
+    }
+
     // Default deny
     match /{document=**} {
       allow read, write: if false;
@@ -226,8 +230,10 @@ service cloud.firestore {
     // Shared community pins across all authenticated riders
     match /communityPins/{docId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidMapPin(request.resource.data, request.auth.uid);
+      allow create: if isOwnedPrefixedDocId(docId) &&
+        isValidMapPin(request.resource.data, request.auth.uid);
       allow update: if isDocOwner() &&
+        isOwnedPrefixedDocId(docId) &&
         isValidMapPin(request.resource.data, request.auth.uid) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.timeMillis == resource.data.timeMillis;
@@ -237,8 +243,10 @@ service cloud.firestore {
     // Shared community routes across all authenticated riders
     match /communityRoutes/{docId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidCommunityRoute(request.resource.data, request.auth.uid);
+      allow create: if isOwnedPrefixedDocId(docId) &&
+        isValidCommunityRoute(request.resource.data, request.auth.uid);
       allow update: if isDocOwner() &&
+        isOwnedPrefixedDocId(docId) &&
         isValidCommunityRoute(request.resource.data, request.auth.uid) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.rideId == resource.data.rideId &&
@@ -246,11 +254,13 @@ service cloud.firestore {
       allow delete: if isDocOwner();
     }
 
-    // Central backlog of User Stories across riders (owner-writable)
+    // Central backlog of User Stories: strictly owner-readable & owner-writable (prevents cross-user PII leaks)
     match /backlogTickets/{docId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && isValidFeedbackTicket(request.resource.data, request.auth.uid);
+      allow read: if isDocOwner();
+      allow create: if isOwnedPrefixedDocId(docId) &&
+        isValidFeedbackTicket(request.resource.data, request.auth.uid);
       allow update: if isDocOwner() &&
+        isOwnedPrefixedDocId(docId) &&
         isValidFeedbackTicket(request.resource.data, request.auth.uid) &&
         request.resource.data.uid == resource.data.uid &&
         request.resource.data.createdAtMillis == resource.data.createdAtMillis;
@@ -296,7 +306,8 @@ service cloud.firestore {
         allow update: if isOwner(userId) &&
           isValidRideSession(request.resource.data, userId) &&
           request.resource.data.uid == resource.data.uid &&
-          request.resource.data.rideId == resource.data.rideId;
+          request.resource.data.rideId == resource.data.rideId &&
+          request.resource.data.startedAtMillis == resource.data.startedAtMillis;
         allow delete: if isOwner(userId);
       }
     }
