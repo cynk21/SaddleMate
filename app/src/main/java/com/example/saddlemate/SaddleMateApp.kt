@@ -13,6 +13,8 @@ class SaddleMateApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Install Firebase App Check provider (Debug in debug builds, Play Integrity in release)
+        AppCheckSetup.install()
         // Warm up TTS at app start so the first radar alert is not delayed.
         EntryPointAccessors.fromApplication(this, FeedbackEntryPoint::class.java)
             .alertFeedback()

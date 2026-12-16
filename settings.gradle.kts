@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "SaddleMate"
 include(":app")
+include(":ai-companion")
  

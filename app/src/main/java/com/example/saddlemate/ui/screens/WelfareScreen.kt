@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContactEmergency
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,6 +83,7 @@ fun WelfareScreen(viewModel: HorseViewModel = hiltViewModel()) {
         onSignInEmail = viewModel::signInWithEmail,
         onRegisterEmail = viewModel::registerOrLinkEmail,
         onSignOut = viewModel::signOut,
+        onSelectVoice = viewModel::selectVoice,
     )
 }
 
@@ -96,6 +98,7 @@ fun WelfareContent(
     onSignInEmail: (String, String) -> Unit = { _, _ -> },
     onRegisterEmail: (String, String) -> Unit = { _, _ -> },
     onSignOut: () -> Unit = {},
+    onSelectVoice: (String) -> Unit = {},
 ) {
     var editing by remember { mutableStateOf<Horse?>(null) }
     var addingHorse by remember { mutableStateOf(false) }
@@ -163,6 +166,12 @@ fun WelfareContent(
         )
 
         ManualPulseCounterCard()
+
+        VoicePickerCard(
+            voices = state.availableVoices,
+            activeVoiceId = state.activeVoiceId,
+            onSelect = onSelectVoice,
+        )
 
         EmergencyContactCard(
             name = state.emergencyContact.first,
@@ -436,6 +445,37 @@ private fun FirebaseAccountCard(
                 OutlinedButton(onClick = { showDialog = false }) { Text("Abbrechen") }
             },
         )
+    }
+}
+
+@Composable
+private fun VoicePickerCard(
+    voices: List<com.example.saddlemate.sensors.VoiceOption>,
+    activeVoiceId: String?,
+    onSelect: (String) -> Unit,
+) {
+    if (voices.isEmpty()) return
+    SectionCard(
+        title = "Sprach-Stimme wählen",
+        subtitle = "Antippen zum sofortigen Probehören (HD Online klingt am natürlichsten)",
+        icon = Icons.Filled.RecordVoiceOver,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            voices.take(8).forEach { voice ->
+                val selected = voice.id == activeVoiceId
+                if (selected) {
+                    Button(
+                        onClick = { onSelect(voice.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("✓ ${voice.displayName}") }
+                } else {
+                    OutlinedButton(
+                        onClick = { onSelect(voice.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(voice.displayName) }
+                }
+            }
+        }
     }
 }
 

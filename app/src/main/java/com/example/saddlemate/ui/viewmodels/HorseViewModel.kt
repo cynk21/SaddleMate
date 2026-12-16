@@ -7,6 +7,8 @@ import com.example.saddlemate.data.remote.FirebaseSyncClient
 import com.example.saddlemate.data.repository.RideRepository
 import com.example.saddlemate.domain.Horse
 import com.example.saddlemate.domain.RiderProfile
+import com.example.saddlemate.sensors.AlertFeedback
+import com.example.saddlemate.sensors.VoiceOption
 import com.example.saddlemate.store.RideSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -25,6 +27,8 @@ data class HorseUiState(
     val authUser: AuthUserInfo = AuthUserInfo(),
     val authMessage: String? = null,
     val authBusy: Boolean = false,
+    val availableVoices: List<VoiceOption> = emptyList(),
+    val activeVoiceId: String? = null,
 )
 
 @HiltViewModel
@@ -32,17 +36,27 @@ class HorseViewModel @Inject constructor(
     private val repository: RideRepository,
     private val settings: RideSettings,
     private val firebaseSync: FirebaseSyncClient,
+    private val alertFeedback: AlertFeedback,
 ) : ViewModel() {
 
     private val authMsg = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+
+    init {
+        alertFeedback.init()
+    }
+
+    private val voiceState = combine(
+        alertFeedback.availableVoices,
+        alertFeedback.activeVoiceName,
+    ) { list, active -> list to active }
 
     val uiState: StateFlow<HorseUiState> = combine(
         repository.observeHorses(),
         settings.activeHorseId,
         settings.riderProfile,
         settings.emergencyContact,
-        combine(firebaseSync.observeAuthUser(), authMsg) { user, msg -> user to msg },
-    ) { horses, active, rider, sos, (user, msg) ->
+        combine(firebaseSync.observeAuthUser(), authMsg, voiceState) { user, msg, voices -> Triple(user, msg, voices) },
+    ) { horses, active, rider, sos, (user, msg, voices) ->
         HorseUiState(
             horses = horses,
             activeHorseId = active,
@@ -51,8 +65,12 @@ class HorseViewModel @Inject constructor(
             authUser = user,
             authMessage = msg.first,
             authBusy = msg.second,
+            availableVoices = voices.first,
+            activeVoiceId = voices.second,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HorseUiState())
+
+    fun selectVoice(voiceId: String) = alertFeedback.selectVoiceAndPreview(voiceId)
 
     fun select(id: String) = settings.selectHorse(id)
 

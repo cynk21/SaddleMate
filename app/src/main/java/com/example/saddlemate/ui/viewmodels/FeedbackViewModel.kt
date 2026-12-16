@@ -11,6 +11,8 @@ import com.example.saddlemate.data.mock.MockData
 import com.example.saddlemate.data.mock.RouteCatalog
 import com.example.saddlemate.data.remote.FirebaseSyncClient
 import com.example.saddlemate.data.repository.RideRepository
+import com.example.saddlemate.aicompanion.RideAiCompanionEngine
+import com.example.saddlemate.aicompanion.TranscriptPolisher
 import com.example.saddlemate.domain.FeedbackStoryFormatter
 import com.example.saddlemate.domain.GeoPoint
 import com.example.saddlemate.domain.NavigationGuidance
@@ -74,6 +76,7 @@ class FeedbackViewModel @Inject constructor(
     private val network: NetworkState,
     private val settings: RideSettings,
     private val firebaseSync: FirebaseSyncClient,
+    private val aiCompanion: RideAiCompanionEngine,
 ) : ViewModel() {
 
     /** Called with the saved-pin message so the screen can speak it. Set by the screen. */
@@ -205,13 +208,18 @@ class FeedbackViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val text = runCatching { withContext(Dispatchers.Default) { transcriber.transcribe(path) } }.getOrNull()
+            val rawText = runCatching { withContext(Dispatchers.Default) { transcriber.transcribe(path) } }.getOrNull()
             File(path).delete()
-            if (text.isNullOrBlank()) {
+            if (rawText.isNullOrBlank()) {
                 _state.value = _state.value.copy(wishMessage = "Nichts verstanden. Bitte nochmal oder tippen.")
             } else {
-                repository.addFeedbackNote(text)
-                val msg = "Sprach-Wunsch als User Story in Firestore gespeichert: \"$text\""
+                val polished = if (_state.value.online) {
+                    aiCompanion.polishTranscriptSmart(rawText, isMapPin = false)
+                } else {
+                    TranscriptPolisher.polish(rawText)
+                }
+                repository.addFeedbackNote(polished)
+                val msg = "Sprach-Wunsch als User Story in Firestore gespeichert: \"$polished\""
                 _state.value = _state.value.copy(wishMessage = msg, syncStatus = msg)
                 onSaved?.invoke("Wunsch gespeichert")
             }
@@ -301,15 +309,20 @@ class FeedbackViewModel @Inject constructor(
         _state.value = _state.value.copy(draft = "", message = "Gespeichert.")
     }
 
-    /** Turns the audio of a pin into text and stores it as a voice pin. Failure keeps it waiting. */
+    /** Turns the audio of a pin into text, smooths Vosk noise, and stores it as a voice pin. */
     private suspend fun transcribeAndStore(pin: PendingVoicePinEntity) {
-        val text = runCatching { withContext(Dispatchers.Default) { transcriber.transcribe(pin.audioPath) } }
+        val rawText = runCatching { withContext(Dispatchers.Default) { transcriber.transcribe(pin.audioPath) } }
             .getOrNull()
-        if (text.isNullOrBlank()) {
+        if (rawText.isNullOrBlank()) {
             pendingDao.setStatus(pin.id, "FAILED")
             refreshWaiting()
             _state.value = _state.value.copy(message = "Pin wartet auf Umwandlung.")
             return
+        }
+        val text = if (_state.value.online) {
+            aiCompanion.polishTranscriptSmart(rawText, isMapPin = true)
+        } else {
+            TranscriptPolisher.polish(rawText)
         }
         val iconType = PinClassifier.classify(text)
         repository.addVoicePin(

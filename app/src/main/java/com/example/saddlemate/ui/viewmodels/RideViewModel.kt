@@ -21,6 +21,11 @@ import com.example.saddlemate.domain.FallDetector
 import com.example.saddlemate.domain.Gait
 import com.example.saddlemate.domain.GaitSymmetryTracker
 import com.example.saddlemate.domain.GeoPoint
+import com.example.saddlemate.aicompanion.CompanionEntitlement
+import com.example.saddlemate.aicompanion.CompanionTurn
+import com.example.saddlemate.aicompanion.RideAiCompanionEngine
+import com.example.saddlemate.aicompanion.RideCompanionContext
+import com.example.saddlemate.aicompanion.TranscriptPolisher
 import com.example.saddlemate.domain.HazardMarker
 import com.example.saddlemate.domain.HazardRadarEngine
 import com.example.saddlemate.domain.HazardType
@@ -124,6 +129,10 @@ data class CockpitState(
     val avgHorseHrBpm: Int = 0,
     val maxHorseHrBpm: Int = 0,
     val recoveryHr2MinBpm: Int = 0,
+    /** Conversational AI Riding Companion state (Premium module `:ai-companion`). */
+    val companionTurns: List<CompanionTurn> = emptyList(),
+    val companionListening: Boolean = false,
+    val companionThinking: Boolean = false,
 )
 
 /** A hazard that triggered the radar during the ride, with where and when it happened. */
@@ -147,6 +156,8 @@ class RideViewModel @Inject constructor(
     private val locationSource: LocationSource,
     private val impactSensor: ImpactSensor,
     private val bleSensor: SensorBridgeBLE,
+    private val aiCompanion: RideAiCompanionEngine,
+    val companionEntitlement: CompanionEntitlement,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CockpitState())
@@ -584,6 +595,56 @@ class RideViewModel @Inject constructor(
 
     /** Answers a rider question hands-free via TTS + banner. */
     fun askRiderQuestion(question: String) {
+        val answer = offlineQaAnswer(question)
+            ?: "Dazu habe ich noch keine Daten. Frag nach Strecke, Warm-up, Takt oder Gefahr."
+        _state.value = _state.value.copy(lastQaAnswer = answer)
+        announce(answer)
+    }
+
+    /**
+     * Conversational AI Riding Companion (`:ai-companion` Premium module).
+     * Uses Gemini 2.5 Flash with full horse + live ride context and falls back to [VoiceQaRouter] offline.
+     */
+    fun askAiCompanion(rawQuestion: String) {
+        if (!companionEntitlement.isUnlocked) return
+        val cleanQuestion = TranscriptPolisher.polish(rawQuestion)
+        if (cleanQuestion.isBlank()) return
+
+        val riderTurn = CompanionTurn(fromRider = true, text = cleanQuestion)
+        _state.value = _state.value.copy(
+            companionTurns = _state.value.companionTurns + riderTurn,
+            companionThinking = true,
+            companionListening = false,
+        )
+
+        viewModelScope.launch {
+            val st = _state.value
+            val ctx = buildCompanionContext(st)
+            val offlineHint = offlineQaAnswer(cleanQuestion)
+            val reply = aiCompanion.ask(
+                riderMessage = cleanQuestion,
+                context = ctx,
+                offlineFallbackAnswer = offlineHint,
+            )
+            _state.value = _state.value.copy(
+                companionTurns = _state.value.companionTurns + reply,
+                companionThinking = false,
+                lastQaAnswer = reply.text,
+            )
+            speakMark(reply.text)
+        }
+    }
+
+    fun setCompanionListening(listening: Boolean) {
+        _state.value = _state.value.copy(companionListening = listening)
+    }
+
+    fun resetAiCompanionChat() {
+        aiCompanion.resetConversation()
+        _state.value = _state.value.copy(companionTurns = emptyList())
+    }
+
+    private fun offlineQaAnswer(question: String): String? {
         val st = _state.value
         val route = if (st.shownTrack.size >= 2) st.shownTrack else repository.route(st.selectedRouteId)
         val pos = st.ownPosition ?: st.trail.lastOrNull()
@@ -600,10 +661,44 @@ class RideViewModel @Inject constructor(
             nextHazardLabel = nextHazard?.hazard?.label,
             nextHazardDistM = nextHazard?.distanceMeters,
         )
-        val answer = VoiceQaRouter.answer(question, ctx)
-            ?: "Dazu habe ich noch keine Daten. Frag nach Strecke, Warm-up, Takt oder Gefahr."
-        _state.value = _state.value.copy(lastQaAnswer = answer)
-        announce(answer)
+        return VoiceQaRouter.answer(question, ctx)
+    }
+
+    private fun buildCompanionContext(st: CockpitState): RideCompanionContext {
+        val route = if (st.shownTrack.size >= 2) st.shownTrack else repository.route(st.selectedRouteId)
+        val pos = st.ownPosition ?: st.trail.lastOrNull()
+        val remM = pos?.let { NavigationGuidance.status(route, it)?.remainingM }
+        val nextHazard = st.radar.firstOrNull()
+        val gaitText = when (st.gait) {
+            Gait.STANDSTILL -> "Stand"
+            Gait.WALK -> "Schritt"
+            Gait.TROT -> "Trab"
+            Gait.CANTER -> "Galopp"
+            Gait.GALLOP -> "Renngalopp"
+        }
+        return RideCompanionContext(
+            horseName = st.horse?.name,
+            horseAgeYears = st.horse?.ageYears,
+            horseIsYoung = st.horse?.isYoung == true,
+            hasLaminitisHistory = st.horse?.hasLaminitisHistory == true,
+            kmUntilFarrier = st.horse?.farrierDueInKm,
+            rideRunning = st.running,
+            ridePaused = st.paused,
+            gaitLabel = gaitText,
+            speedKmh = st.currentSpeedKmh,
+            distanceKm = st.distanceMeters / 1000.0,
+            remainingKm = remM?.let { it / 1000.0 },
+            warmupMinutes = st.warmupMinutes.toInt(),
+            requiredWarmupMinutes = st.requiredWarmupMinutes.toInt(),
+            cooldownNeededMinutes = st.cooldownNeededMinutes.toInt(),
+            welfareScore = st.welfare?.score ?: 100,
+            riderCalories = st.calories.riderKcal,
+            horseCalories = st.calories.horseKcal,
+            horseHeartRateBpm = st.bleHr.bpm,
+            nextHazardLabel = nextHazard?.hazard?.label,
+            nextHazardDistanceM = nextHazard?.distanceMeters?.toInt(),
+            activeRouteName = st.shownRouteName,
+        )
     }
 
     /** Saves a detected >= 250 m canter stretch as a community map mark ("Galoppstrecke"). */

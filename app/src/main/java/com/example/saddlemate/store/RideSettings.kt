@@ -97,6 +97,14 @@ class RideSettings @Inject constructor(
         _hiddenPinKeys.value = next
     }
 
+    private val _selectedVoiceName = MutableStateFlow(prefs.getString(KEY_VOICE_NAME, null))
+    val selectedVoiceName: StateFlow<String?> = _selectedVoiceName.asStateFlow()
+
+    fun setSelectedVoiceName(voiceName: String?) {
+        prefs.edit { putString(KEY_VOICE_NAME, voiceName) }
+        _selectedVoiceName.value = voiceName
+    }
+
     private fun loadRiderProfile(): RiderProfile = RiderProfile(
         name = prefs.getString(KEY_RIDER_NAME, "") ?: "",
         weightKg = prefs.getFloat(KEY_RIDER_WEIGHT, 70f).toDouble(),
@@ -117,5 +125,6 @@ class RideSettings @Inject constructor(
         const val KEY_EMERGENCY_NAME = "emergency_name"
         const val KEY_EMERGENCY_PHONE = "emergency_phone"
         const val KEY_HIDDEN_PIN_KEYS = "hidden_pin_keys"
+        const val KEY_VOICE_NAME = "tts_voice_name"
     }
 }

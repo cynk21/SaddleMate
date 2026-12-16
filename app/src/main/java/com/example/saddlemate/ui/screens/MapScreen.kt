@@ -15,19 +15,23 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,13 +70,20 @@ import com.example.saddlemate.ui.map.markIconVector
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import com.example.saddlemate.domain.AudioMode
 import com.example.saddlemate.domain.GeoPoint
 import com.example.saddlemate.domain.HazardMarker
@@ -233,103 +244,174 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
             },
         )
 
-        // Layer switches, top left.
-        Row(
-            modifier = Modifier.padding(8.dp).align(Alignment.TopStart),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Layer switches + compact audio button neatly aligned at the top
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .align(Alignment.TopCenter),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FilterChip(
-                selected = showHazards,
-                onClick = { showHazards = !showHazards },
-                label = { Text("Hindernisse") },
-            )
-            FilterChip(
-                selected = showMarks,
-                onClick = { showMarks = !showMarks },
-                label = { Text("Markierungen") },
-            )
-            FilterChip(
-                selected = showGround,
-                onClick = { showGround = !showGround },
-                label = { Text("Bodenbelag") },
-            )
-        }
-
-        // Audio mode overlay (top right, below the compass): speaker button that opens the 4 modes.
-        AudioModeOverlay(
-            current = state.audioMode,
-            onSelect = viewModel::setAudioMode,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 8.dp),
-        )
-
-        // "Zentrieren": appears once the map was moved by hand; puts the own position back in the middle.
-        if (!followRider) {
-            OutlinedButton(
-                onClick = {
-                    followRiderRef.value = true
-                    followRider = true
-                },
-                modifier = Modifier.padding(16.dp).align(Alignment.BottomEnd),
-            ) { Text("Zentrieren") }
-        }
-
-        // Navigation hint: remaining distance, next turn and off-route, shown while navigating.
-        state.navHint?.let { hint ->
-            Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 130.dp).align(Alignment.BottomCenter),
-            ) {
-                Text(hint, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-
-        // Navigation & clear-overlay bar: shown whenever a route or finished ride track is visible on the map.
-        val hasOverlayTrack = state.shownRideId != null || (!state.running && state.trail.isNotEmpty())
-        if (hasOverlayTrack) {
             Row(
-                modifier = Modifier.padding(bottom = 80.dp).align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.shownRideId != null) {
-                    Button(
-                        onClick = {
-                            if (state.navRouteId == null) viewModel.startNavigation() else viewModel.stopNavigation()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(if (state.navRouteId == null) "Navi starten" else "Navi beenden")
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = showHazards,
+                        onClick = { showHazards = !showHazards },
+                        label = { Text("Gefahren", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    FilterChip(
+                        selected = showMarks,
+                        onClick = { showMarks = !showMarks },
+                        label = { Text("Pins", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    FilterChip(
+                        selected = showGround,
+                        onClick = { showGround = !showGround },
+                        label = { Text("Boden", style = MaterialTheme.typography.labelSmall) },
+                    )
                 }
-                if (!state.running) {
-                    OutlinedButton(
-                        onClick = { viewModel.hideRouteOverlay() },
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text("Route entfernen")
-                    }
-                }
+                AudioModeOverlay(
+                    current = state.audioMode,
+                    onSelect = viewModel::setAudioMode,
+                )
+            }
+            if (showGround) {
+                SurfaceLegend()
             }
         }
 
-        // Compact surface legend, steady next to "Ritt starten / beenden" (bottom left).
-        if (showGround) {
-            SurfaceLegend(modifier = Modifier.padding(16.dp).align(Alignment.BottomStart))
-        }
-
-        // Start / Pause / Stop, bottom centre.
-        Row(
-            modifier = Modifier.padding(16.dp).align(Alignment.BottomCenter),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Single, cleanly stacked bottom dock so buttons & hints never overlap each other
+        val hasOverlayTrack = state.shownRideId != null || (!state.running && state.trail.isNotEmpty())
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .align(Alignment.BottomCenter),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (state.running) {
-                Button(onClick = { viewModel.togglePause() }, shape = RoundedCornerShape(16.dp)) {
-                    Text(if (state.paused) "Messung starten" else "Pause")
+            // Navigation hint banner (only while navigating)
+            state.navHint?.let { hint ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                ) {
+                    Text(
+                        text = hint,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
-                OutlinedButton(onClick = { viewModel.stop() }, shape = RoundedCornerShape(16.dp)) {
-                    Text("Beenden")
-                }
-            } else {
-                Button(onClick = { viewModel.toggleRide() }, shape = RoundedCornerShape(16.dp)) {
-                    Text("Ritt starten")
+            }
+
+            // Compact bottom action dock (Start/Pause/Stop + optional Navi/Clear + Recenter icon)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.93f),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    if (state.running) {
+                        Button(
+                            onClick = { viewModel.togglePause() },
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = compactPadding,
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Icon(
+                                if (state.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                if (state.paused) " Start" else " Pause",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { viewModel.stop() },
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = compactPadding,
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Ende", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.toggleRide() },
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = compactPadding,
+                            modifier = Modifier.height(36.dp),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Ritt starten", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (hasOverlayTrack) {
+                        if (state.shownRideId != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (state.navRouteId == null) viewModel.startNavigation() else viewModel.stopNavigation()
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = compactPadding,
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(
+                                    if (state.navRouteId == null) " Navi" else " Navi aus",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                        if (!state.running) {
+                            IconButton(
+                                onClick = { viewModel.hideRouteOverlay() },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Route entfernen",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (!followRider) {
+                        Surface(
+                            onClick = {
+                                followRiderRef.value = true
+                                followRider = true
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.MyLocation,
+                                    contentDescription = "Zentrieren",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -754,23 +836,24 @@ private fun MarkEditDialog(
     )
 }
 
-/** Compact surface legend next to the Start/Stop button on the map. */
+/** Slim horizontal 1-line surface legend pill directly under the top filter chips. */
 @Composable
 private fun SurfaceLegend(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
         tonalElevation = 2.dp,
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LegendLineRow(color = Color(0xFF1A237E), dash = null, label = "Asphalt / Befestigt")
-            LegendLineRow(color = Color(0xFFE65100), dash = floatArrayOf(8f, 4f), label = "Schotterweg")
-            LegendLineRow(color = Color(0xFF2E7D32), dash = floatArrayOf(3f, 5f), label = "Feld- / Waldweg")
-            LegendLineRow(color = Color(0xFFF9A825), dash = floatArrayOf(12f, 4f), label = "Sandweg")
+            LegendLineRow(color = Color(0xFF1A237E), dash = null, label = "Asphalt")
+            LegendLineRow(color = Color(0xFFE65100), dash = floatArrayOf(6f, 3f), label = "Schotter")
+            LegendLineRow(color = Color(0xFF2E7D32), dash = floatArrayOf(2f, 4f), label = "Feld/Wald")
+            LegendLineRow(color = Color(0xFFF9A825), dash = floatArrayOf(8f, 3f), label = "Sand")
         }
     }
 }
@@ -779,22 +862,22 @@ private fun SurfaceLegend(modifier: Modifier = Modifier) {
 private fun LegendLineRow(color: Color, dash: FloatArray?, label: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Canvas(modifier = Modifier.width(20.dp).height(6.dp)) {
+        Canvas(modifier = Modifier.width(14.dp).height(5.dp)) {
             drawLine(
                 color = color,
                 start = Offset(0f, size.height / 2),
                 end = Offset(size.width, size.height / 2),
-                strokeWidth = 5f,
+                strokeWidth = 4f,
                 pathEffect = dash?.let { PathEffect.dashPathEffect(it, 0f) },
             )
         }
-        Text(label, style = MaterialTheme.typography.labelSmall)
+        Text(label, fontSize = 10.sp, lineHeight = 12.sp)
     }
 }
 
-/** Google-Maps-style speaker button over the map; opens a dropdown with the 4 audio modes. */
+/** Compact speaker button in the top-right row; opens a dropdown with the 4 audio modes. */
 @Composable
 private fun AudioModeOverlay(
     current: AudioMode,
@@ -804,15 +887,17 @@ private fun AudioModeOverlay(
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = CircleShape,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-            tonalElevation = 4.dp,
-            shadowElevation = 4.dp,
+            tonalElevation = 3.dp,
+            shadowElevation = 3.dp,
+            modifier = Modifier.size(38.dp),
         ) {
             IconButton(onClick = { expanded = !expanded }) {
                 Icon(
                     imageVector = audioModeIcon(current),
                     contentDescription = "Audio-Modus: ${audioModeLabel(current)}",
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
