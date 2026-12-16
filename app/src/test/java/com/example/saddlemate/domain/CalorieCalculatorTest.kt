@@ -33,4 +33,18 @@ class CalorieCalculatorTest {
         assertTrue(est.riderKcal > 0)
         assertTrue(est.horseKcal > 0)
     }
+
+    @Test
+    fun computesRiderBmiAndRefinesCaloriesWithProfile() {
+        val profile = RiderProfile(name = "Anna", weightKg = 68.0, heightCm = 170, ageYears = 30, sex = "F")
+        assertEquals(23.53, profile.bmi, 0.05)
+        assertEquals("Normalgewicht", profile.bmiCategory)
+        val est = CalorieCalculator.estimate(
+            gaitTimeMs = mapOf(Gait.TROT to 60 * 60_000L),
+            riderWeightKg = profile.weightKg,
+            horseWeightKg = 500.0,
+            riderProfile = profile,
+        )
+        assertTrue(est.riderKcal in 300..450)
+    }
 }

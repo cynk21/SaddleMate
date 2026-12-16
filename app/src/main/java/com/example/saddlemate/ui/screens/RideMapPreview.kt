@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.core.graphics.toColorInt
 import com.example.saddlemate.domain.GeoPoint
 import com.example.saddlemate.domain.SpeedBand
 import com.example.saddlemate.domain.SpeedBands
@@ -123,8 +124,8 @@ private fun drawSelection(style: Style, point: GeoPoint?) {
 }
 
 /**
- * Draws the ridden track coloured by speed: one segment per pair of fixes, green (slow),
- * yellow (medium), red (fast). Same bands as the live map.
+ * Draws the ridden track coloured by speed: one segment per continuous pair of fixes,
+ * skipping long GPS dropout gaps (> 60 s or > 250 m) so no false straight lines are drawn.
  */
 private fun drawTrack(style: Style, track: List<GeoPoint>) {
     for (band in SpeedBand.entries) {
@@ -133,12 +134,18 @@ private fun drawTrack(style: Style, track: List<GeoPoint>) {
     style.getSource(TRACK_SOURCE)?.let { style.removeSource(it) }
     if (track.size < 2) return
 
-    val features = track.zipWithNext().map { (a, b) ->
-        val band = SpeedBands.of(speedKmh(a, b))
+    val features = track.zipWithNext().mapNotNull { (a, b) ->
+        val dtSec = (b.timeMillis - a.timeMillis) / 1000.0
+        val distM = haversineMeters(a, b)
+        if (dtSec <= 0.0 || dtSec > 60.0 || distM > 250.0) return@mapNotNull null
+        val kmh = distM / dtSec * 3.6
+        if (kmh > 65.0) return@mapNotNull null
+        val band = SpeedBands.of(kmh)
         Feature.fromGeometry(
             LineString.fromLngLats(listOf(Point.fromLngLat(a.lon, a.lat), Point.fromLngLat(b.lon, b.lat))),
         ).apply { addStringProperty("band", band.name) }
     }
+    if (features.isEmpty()) return
     style.addSource(GeoJsonSource(TRACK_SOURCE, FeatureCollection.fromFeatures(features)))
     for (band in SpeedBand.entries) {
         style.addLayer(
@@ -153,12 +160,6 @@ private fun drawTrack(style: Style, track: List<GeoPoint>) {
 }
 
 private const val TRACK_SOURCE = "preview-track-source"
-
-private fun speedKmh(a: GeoPoint, b: GeoPoint): Double {
-    val dt = (b.timeMillis - a.timeMillis) / 1000.0
-    if (dt <= 0) return 0.0
-    return haversineMeters(a, b) / dt * 3.6
-}
 
 private fun haversineMeters(a: GeoPoint, b: GeoPoint): Double {
     val r = 6_371_000.0
@@ -179,7 +180,7 @@ fun SpeedLegend() {
                 Box(
                     Modifier
                         .size(12.dp)
-                        .background(Color(android.graphics.Color.parseColor(band.hex))),
+                        .background(Color(band.hex.toColorInt())),
                 )
                 Text(" ${band.label}", style = MaterialTheme.typography.bodySmall)
             }

@@ -18,17 +18,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContactEmergency
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,11 +51,20 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.saddlemate.domain.Horse
 import com.example.saddlemate.domain.RiderProfile
+import com.example.saddlemate.domain.VitalMonitor
 import com.example.saddlemate.domain.WeatherConditions
 import com.example.saddlemate.domain.WeatherShield
+import com.example.saddlemate.domain.WeatherShieldReport
+import com.example.saddlemate.ui.components.MetricPill
+import com.example.saddlemate.ui.components.ScreenHeroHeader
+import com.example.saddlemate.ui.components.SectionCard
+import com.example.saddlemate.ui.components.StatusBadge
+import com.example.saddlemate.ui.icons.HorseIcons
 import com.example.saddlemate.ui.viewmodels.HorseUiState
 import com.example.saddlemate.ui.viewmodels.HorseViewModel
 import java.io.File
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 
 @Composable
 fun WelfareScreen(viewModel: HorseViewModel = hiltViewModel()) {
@@ -58,6 +76,9 @@ fun WelfareScreen(viewModel: HorseViewModel = hiltViewModel()) {
         onDelete = viewModel::delete,
         onSaveRider = viewModel::saveRiderProfile,
         onSaveEmergency = viewModel::saveEmergencyContact,
+        onSignInEmail = viewModel::signInWithEmail,
+        onRegisterEmail = viewModel::registerOrLinkEmail,
+        onSignOut = viewModel::signOut,
     )
 }
 
@@ -69,15 +90,18 @@ fun WelfareContent(
     onDelete: (String) -> Unit = {},
     onSaveRider: (RiderProfile) -> Unit = {},
     onSaveEmergency: (String, String) -> Unit = { _, _ -> },
+    onSignInEmail: (String, String) -> Unit = { _, _ -> },
+    onRegisterEmail: (String, String) -> Unit = { _, _ -> },
+    onSignOut: () -> Unit = {},
 ) {
     var editing by remember { mutableStateOf<Horse?>(null) }
     var addingHorse by remember { mutableStateOf(false) }
     var editingRider by remember { mutableStateOf(false) }
     var editingEmergency by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<Horse?>(null) }
-    var tempC by remember { mutableStateOf(18.0) }
-    var humidityPct by remember { mutableStateOf(60) }
-    var nightMinC by remember { mutableStateOf(4.0) }
+    var tempC by remember { mutableDoubleStateOf(18.0) }
+    var humidityPct by remember { mutableIntStateOf(60) }
+    var nightMinC by remember { mutableDoubleStateOf(4.0) }
     var sunny by remember { mutableStateOf(true) }
 
     val activeHorse = state.horses.firstOrNull { it.id == state.activeHorseId } ?: state.horses.firstOrNull()
@@ -93,20 +117,37 @@ fun WelfareContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Reiter & Pferde", style = MaterialTheme.typography.headlineMedium)
+        ScreenHeroHeader(
+            title = "Reiter & Pferde",
+            subtitle = "BMI & Kalorien-Profil, Pferde-Steckbriefe, Wetter-Ampel & Konto",
+            icon = HorseIcons.HorseHead,
+            badge = activeHorse?.name,
+        )
 
         RiderProfileCard(
             profile = state.riderProfile,
             onEdit = { editingRider = true },
         )
 
-        EmergencyContactCard(
-            name = state.emergencyContact.first,
-            phone = state.emergencyContact.second,
-            onEdit = { editingEmergency = true },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Pferde-Steckbriefe", style = MaterialTheme.typography.titleMedium)
+            Button(onClick = { addingHorse = true }) { Text("+ Pferd") }
+        }
+        state.horses.forEach { horse ->
+            HorseCard(
+                horse = horse,
+                selected = horse.id == state.activeHorseId,
+                onSelect = { onSelect(horse.id) },
+                onEdit = { editing = horse },
+                onDelete = { confirmDelete = horse },
+            )
+        }
 
         WeatherShieldCard(
             tempC = tempC,
@@ -120,23 +161,18 @@ fun WelfareContent(
 
         ManualPulseCounterCard()
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Pferde-Steckbriefe", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(onClick = { addingHorse = true }) { Text("+ Pferd anlegen") }
-        }
-        state.horses.forEach { horse ->
-            HorseCard(
-                horse = horse,
-                selected = horse.id == state.activeHorseId,
-                onSelect = { onSelect(horse.id) },
-                onEdit = { editing = horse },
-                onDelete = { confirmDelete = horse },
-            )
-        }
+        EmergencyContactCard(
+            name = state.emergencyContact.first,
+            phone = state.emergencyContact.second,
+            onEdit = { editingEmergency = true },
+        )
+
+        FirebaseAccountCard(
+            state = state,
+            onSignIn = onSignInEmail,
+            onRegister = onRegisterEmail,
+            onSignOut = onSignOut,
+        )
     }
 
     if (addingHorse) {
@@ -209,16 +245,202 @@ fun WelfareContent(
 }
 
 @Composable
-private fun EmergencyContactCard(name: String, phone: String, onEdit: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Sturz-Notfallkontakt (Dummy-SOS)", style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (name.isBlank() && phone.isBlank()) "Noch kein Kontakt hinterlegt (Dummy-Test aktiv)"
-                else "$name · $phone",
+private fun RiderProfileCard(profile: RiderProfile, onEdit: () -> Unit) {
+    val sexLabel = if (profile.sex == "M") "Reiter" else "Reiterin"
+    SectionCard(
+        title = profile.name.ifBlank { "$sexLabel-Profil" },
+        subtitle = "BMI & Grundumsatz für genaue Kalorienmessung beim Ritt",
+        icon = Icons.Filled.Person,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MetricPill(
+                label = "BMI",
+                value = if (profile.bmi > 0) "%.1f".format(profile.bmi) else "—",
+                modifier = Modifier.weight(1f),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            OutlinedButton(onClick = onEdit) { Text("Notfallkontakt bearbeiten") }
+            MetricPill(
+                label = "Gewicht",
+                value = "${profile.weightKg.toInt()} kg",
+                modifier = Modifier.weight(1f),
+            )
+            MetricPill(
+                label = "Größe",
+                value = "${profile.heightCm} cm",
+                modifier = Modifier.weight(1f),
+            )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "$sexLabel · ${profile.ageYears} J. · ${profile.bmiCategory} · ~${profile.bmrKcalPerDay.toInt()} kcal/Tag",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        OutlinedButton(onClick = onEdit) { Text("Profil, BMI & Körperdaten bearbeiten") }
+    }
+}
+
+@Composable
+private fun RiderEditDialog(
+    profile: RiderProfile,
+    onDismiss: () -> Unit,
+    onSave: (RiderProfile) -> Unit,
+) {
+    var name by remember { mutableStateOf(profile.name) }
+    var sex by remember { mutableStateOf(profile.sex) }
+    var weight by remember { mutableStateOf(profile.weightKg.toInt().toString()) }
+    var height by remember { mutableStateOf(profile.heightCm.toString()) }
+    var age by remember { mutableStateOf(profile.ageYears.toString()) }
+
+    val w = weight.toDoubleOrNull()
+    val h = height.toIntOrNull()
+    val a = age.toIntOrNull()
+    val previewProfile = if (w != null && h != null && a != null && w > 0 && h > 0) {
+        RiderProfile(name, w, h, a, sex)
+    } else null
+    val valid = w != null && w in 25.0..250.0 && h != null && h in 100..230 && a != null && a in 5..110
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reiter-Profil & BMI") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = sex == "F",
+                        onClick = { sex = "F" },
+                        label = { Text("Reiterin") },
+                    )
+                    FilterChip(
+                        selected = sex == "M",
+                        onClick = { sex = "M" },
+                        label = { Text("Reiter") },
+                    )
+                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
+                OutlinedTextField(value = weight, onValueChange = { weight = it }, label = { Text("Gewicht (kg)") }, singleLine = true)
+                OutlinedTextField(value = height, onValueChange = { height = it }, label = { Text("Größe (cm)") }, singleLine = true)
+                OutlinedTextField(value = age, onValueChange = { age = it }, label = { Text("Alter (Jahre)") }, singleLine = true)
+                previewProfile?.let { p ->
+                    Text(
+                        "Berechneter BMI: ${"%.1f".format(p.bmi)} (${p.bmiCategory}) · Grundumsatz ~${p.bmrKcalPerDay.toInt()} kcal/Tag",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                onClick = { onSave(RiderProfile(name.trim(), w!!, h!!, a!!, sex)) },
+            ) { Text("Speichern") }
+        },
+        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+@Composable
+private fun FirebaseAccountCard(
+    state: HorseUiState,
+    onSignIn: (String, String) -> Unit,
+    onRegister: (String, String) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    val user = state.authUser
+
+    SectionCard(
+        title = "Cloud-Konto (Handywechsel-Schutz)",
+        subtitle = if (!user.isAnonymous && !user.email.isNullOrBlank()) {
+            "Fest angemeldet: ${user.email}"
+        } else if (user.isSignedIn) {
+            "Gast-Sitzung aktiv · jetzt mit E-Mail dauerhaft sichern"
+        } else {
+            "Nicht angemeldet"
+        },
+        icon = Icons.Filled.Cloud,
+    ) {
+        if (!user.isAnonymous && !user.email.isNullOrBlank()) {
+            OutlinedButton(onClick = onSignOut, enabled = !state.authBusy) { Text("Abmelden") }
+        } else {
+            Button(onClick = { showDialog = true }, enabled = !state.authBusy) {
+                Text("Mit E-Mail anmelden / sichern")
+            }
+        }
+        state.authMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("Firebase-Konto (E-Mail & Passwort)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Bestehendes Konto anmelden oder aktuelle Gast-Daten dauerhaft verknüpfen:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("E-Mail-Adresse") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Passwort (mind. 6 Zeichen)") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onSignIn(email, password)
+                            showDialog = false
+                        },
+                    ) { Text("Anmelden") }
+                    Button(
+                        onClick = {
+                            onRegister(email, password)
+                            showDialog = false
+                        },
+                    ) { Text("Neu / Verknüpfen") }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDialog = false }) { Text("Abbrechen") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun EmergencyContactCard(name: String, phone: String, onEdit: () -> Unit) {
+    SectionCard(
+        title = "Sturz-Notfallkontakt (Dummy-SOS)",
+        subtitle = if (name.isBlank() && phone.isBlank()) "Noch kein Kontakt hinterlegt" else "$name · $phone",
+        icon = Icons.Filled.ContactEmergency,
+    ) {
+        OutlinedButton(onClick = onEdit) { Text("Notfallkontakt bearbeiten") }
     }
 }
 
@@ -227,82 +449,73 @@ private fun WeatherShieldCard(
     tempC: Double,
     nightMinC: Double,
     sunny: Boolean,
-    report: com.example.saddlemate.domain.WeatherShieldReport,
+    report: WeatherShieldReport,
     onTempStep: (Double) -> Unit,
     onNightStep: (Double) -> Unit,
     onToggleSunny: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Fruktan- & Hitzestress-Ampel", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Hitze: ${report.heatRisk.name} (TSI ${"%.1f".format(report.thermalStressIndex)}) · " +
-                    "Fruktan: ${report.fructanRisk.name}",
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { onTempStep(-3.0) }) { Text("-3°C") }
-                OutlinedButton(onClick = { onTempStep(3.0) }) { Text("${tempC.toInt()}°C +3") }
-                OutlinedButton(onClick = { onNightStep(-3.0) }) { Text("Nacht ${nightMinC.toInt()}°C -3") }
-                OutlinedButton(onClick = onToggleSunny) { Text(if (sunny) "Sonne" else "Bewölkt") }
-            }
-            report.warnings.forEach { w -> Text("• $w", style = MaterialTheme.typography.bodySmall) }
+    SectionCard(
+        title = "Fruktan- & Hitzestress-Ampel",
+        subtitle = "Hitze: ${report.heatRisk.name} (TSI ${"%.1f".format(report.thermalStressIndex)}) · Fruktan: ${report.fructanRisk.name}",
+        icon = Icons.Filled.WbSunny,
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onTempStep(-3.0) }) { Text("-3°C") }
+            OutlinedButton(onClick = { onTempStep(3.0) }) { Text("${tempC.toInt()}°C +3") }
+            OutlinedButton(onClick = { onNightStep(-3.0) }) { Text("Nacht ${nightMinC.toInt()}°") }
+            OutlinedButton(onClick = onToggleSunny) { Text(if (sunny) "Sonne" else "Wolken") }
         }
+        report.warnings.forEach { w -> Text("• $w", style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 @Composable
 private fun ManualPulseCounterCard() {
     var running by remember { mutableStateOf(false) }
-    var secLeft by remember { mutableStateOf(com.example.saddlemate.domain.VitalMonitor.PULSE_WINDOW_SEC) }
-    var taps by remember { mutableStateOf(0) }
+    var secLeft by remember { mutableIntStateOf(VitalMonitor.PULSE_WINDOW_SEC) }
+    var taps by remember { mutableIntStateOf(0) }
     var lastBpm by remember { mutableStateOf<Int?>(null) }
 
-    androidx.compose.runtime.LaunchedEffect(running) {
+    LaunchedEffect(running) {
         if (!running) return@LaunchedEffect
         while (secLeft > 0) {
-            kotlinx.coroutines.delay(1_000L)
+            delay(1.seconds)
             secLeft -= 1
         }
         running = false
-        lastBpm = com.example.saddlemate.domain.VitalMonitor.bpmFrom15SecTaps(taps)
+        lastBpm = VitalMonitor.bpmFrom15SecTaps(taps)
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("15-Sekunden-Stall-Pulszähler", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Für sofortige Nutzung ohne Bluetooth-Gurt: Start drücken und bei jedem Herzschlag / Atemzug tippen.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (running) {
-                Text("Noch $secLeft s · $taps Schläge", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { taps += 1 },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("+ Schlag tippen ($taps)") }
-                    OutlinedButton(onClick = {
-                        running = false
-                        lastBpm = com.example.saddlemate.domain.VitalMonitor.bpmFrom15SecTaps(taps)
-                    }) { Text("Fertig") }
+    SectionCard(
+        title = "15-Sekunden-Stall-Pulszähler",
+        subtitle = "Ohne Bluetooth-Gurt: Start drücken und bei jedem Herzschlag tippen.",
+        icon = Icons.Filled.Favorite,
+    ) {
+        if (running) {
+            Text("Noch $secLeft s · $taps Schläge", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { taps += 1 }, modifier = Modifier.weight(1f)) {
+                    Text("+ Schlag tippen ($taps)")
                 }
-            } else {
-                lastBpm?.let { bpm ->
-                    val ok = com.example.saddlemate.domain.VitalMonitor.isVetGatePassed(bpm)
-                    Text(
-                        "${com.example.saddlemate.domain.VitalMonitor.zoneLabel(bpm)} · " +
-                            if (ok) "Vet-Gate OK (< 64)" else "Über 64 bpm",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                Button(
-                    onClick = {
-                        taps = 0
-                        secLeft = com.example.saddlemate.domain.VitalMonitor.PULSE_WINDOW_SEC
-                        running = true
-                    },
-                ) { Text("15-s-Messung starten") }
+                OutlinedButton(onClick = {
+                    running = false
+                    lastBpm = VitalMonitor.bpmFrom15SecTaps(taps)
+                }) { Text("Fertig") }
             }
+        } else {
+            lastBpm?.let { bpm ->
+                val ok = VitalMonitor.isVetGatePassed(bpm)
+                StatusBadge(
+                    text = "${VitalMonitor.zoneLabel(bpm)} · " + if (ok) "Vet-Gate OK (< 64)" else "Über 64 bpm",
+                )
+            }
+            Button(
+                onClick = {
+                    taps = 0
+                    secLeft = VitalMonitor.PULSE_WINDOW_SEC
+                    running = true
+                },
+            ) { Text("15-s-Messung starten") }
         }
     }
 }
@@ -331,63 +544,6 @@ private fun EmergencyEditDialog(
 }
 
 @Composable
-private fun RiderProfileCard(profile: RiderProfile, onEdit: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                profile.name.ifBlank { "Reiter-Profil" },
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Text(
-                "${profile.weightKg.toInt()} kg · ${profile.heightCm} cm · ${profile.ageYears} Jahre",
-            )
-            Text(
-                "Grundlage für Kalorienberechnung beim Ritt (Reiter & Pferd).",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedButton(onClick = onEdit) { Text("Reiter-Profil bearbeiten") }
-        }
-    }
-}
-
-@Composable
-private fun RiderEditDialog(
-    profile: RiderProfile,
-    onDismiss: () -> Unit,
-    onSave: (RiderProfile) -> Unit,
-) {
-    var name by remember { mutableStateOf(profile.name) }
-    var weight by remember { mutableStateOf(profile.weightKg.toInt().toString()) }
-    var height by remember { mutableStateOf(profile.heightCm.toString()) }
-    var age by remember { mutableStateOf(profile.ageYears.toString()) }
-
-    val w = weight.toDoubleOrNull()
-    val h = height.toIntOrNull()
-    val a = age.toIntOrNull()
-    val valid = w != null && w in 25.0..250.0 && h != null && h in 100..230 && a != null && a in 5..110
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Reiter-Profil") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
-                OutlinedTextField(value = weight, onValueChange = { weight = it }, label = { Text("Gewicht (kg)") }, singleLine = true)
-                OutlinedTextField(value = height, onValueChange = { height = it }, label = { Text("Größe (cm)") }, singleLine = true)
-                OutlinedTextField(value = age, onValueChange = { age = it }, label = { Text("Alter (Jahre)") }, singleLine = true)
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = valid,
-                onClick = { onSave(RiderProfile(name.trim(), w!!, h!!, a!!)) },
-            ) { Text("Speichern") }
-        },
-        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
-}
-
-@Composable
 private fun HorseCard(
     horse: Horse,
     selected: Boolean,
@@ -400,49 +556,66 @@ private fun HorseCard(
             BitmapFactory.decodeFile(horse.photoPath)?.asImageBitmap()
         } else null
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = horse.name,
-                        modifier = Modifier.size(64.dp).clip(CircleShape),
-                        contentScale = ContentScale.Crop,
+    SectionCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = horse.name,
+                    modifier = Modifier.size(58.dp).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(horse.name, style = MaterialTheme.typography.titleLarge)
+                if (horse.breed.isNotBlank()) {
+                    Text(
+                        horse.breed,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Column {
-                    Text(horse.name, style = MaterialTheme.typography.titleLarge)
-                    if (horse.breed.isNotBlank()) {
-                        Text(horse.breed, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
-            Text("Alter: ${horse.ageYears} Jahre" + if (horse.isYoung) " (Jungpferd)" else "")
-            if (horse.weightKg > 0 || horse.heightCm > 0) {
-                val parts = buildList {
-                    if (horse.weightKg > 0) add("${horse.weightKg.toInt()} kg")
-                    if (horse.heightCm > 0) add("${horse.heightCm} cm Stockmaß")
-                }
-                Text(parts.joinToString(" · "))
-            }
-            if (horse.hasLaminitisHistory) Text("Rehe-Historie beachten")
-            Text("Hufschmied in ${"%.0f".format(horse.farrierDueInKm)} km fällig")
-            if (horse.notes.isNotBlank()) {
-                Text(horse.notes, style = MaterialTheme.typography.bodySmall)
             }
             if (selected) {
-                Button(onClick = onSelect) { Text("Aktives Pferd") }
-            } else {
-                OutlinedButton(onClick = onSelect) { Text("Als aktives Pferd wählen") }
+                StatusBadge(text = "Aktiv")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onEdit) { Text("Steckbrief bearbeiten") }
-                OutlinedButton(onClick = onDelete) { Text("Löschen") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MetricPill(label = "Alter", value = "${horse.ageYears} J.", modifier = Modifier.weight(1f))
+            MetricPill(
+                label = "Gewicht",
+                value = if (horse.weightKg > 0) "${horse.weightKg.toInt()} kg" else "—",
+                modifier = Modifier.weight(1f),
+            )
+            MetricPill(
+                label = "Schmied in",
+                value = "${"%.0f".format(horse.farrierDueInKm)} km",
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (horse.hasLaminitisHistory) {
+            StatusBadge(
+                text = "Rehe-Historie beachten",
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
+        if (horse.notes.isNotBlank()) {
+            Text(horse.notes, style = MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!selected) {
+                Button(onClick = onSelect) { Text("Aktivieren") }
             }
+            OutlinedButton(onClick = onEdit) { Text("Bearbeiten") }
+            OutlinedButton(onClick = onDelete) { Text("Löschen") }
         }
     }
 }
@@ -479,7 +652,7 @@ private fun HorseEditDialog(horse: Horse, onDismiss: () -> Unit, onSave: (Horse)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Steckbrief: ${horse.name}") },
+        title = { Text("Steckbrief: ${horse.name.ifBlank { "Neues Pferd" }}") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),

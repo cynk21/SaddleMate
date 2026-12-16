@@ -79,6 +79,9 @@ fun SaddleMateNavHost() {
                     NavigationBarItem(
                         selected = selected,
                         onClick = {
+                            if (currentDest?.route == Tab.Map.route && tab.route != Tab.Map.route) {
+                                rideViewModel.clearMapOverlaysOnTabSwitch()
+                            }
                             navController.navigate(tab.route) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true

@@ -23,6 +23,7 @@ import com.example.saddlemate.domain.GaitSymmetryTracker
 import com.example.saddlemate.domain.GeoPoint
 import com.example.saddlemate.domain.HazardMarker
 import com.example.saddlemate.domain.HazardRadarEngine
+import com.example.saddlemate.domain.HazardType
 import com.example.saddlemate.domain.Horse
 import com.example.saddlemate.domain.RadarAlert
 import com.example.saddlemate.domain.RideAnalysis
@@ -60,6 +61,8 @@ import kotlinx.coroutines.launch
 
 data class CockpitState(
     val running: Boolean = false,
+    /** True while the rider prepared the ride (saddle/warm-up standby) or paused measurement. */
+    val paused: Boolean = false,
     val elapsedSec: Int = 0,
     val distanceMeters: Double = 0.0,
     val currentSpeedKmh: Double = 0.0,
@@ -113,6 +116,7 @@ data class CockpitState(
     val fallState: FallAlarm.State = FallAlarm.State.IDLE,
     val fallRemainingSec: Int = 0,
     val fallMessage: String? = null,
+    val fallVoiceListening: Boolean = false,
     /** Last spoken Q&A answer for the rider. */
     val lastQaAnswer: String? = null,
     /** Live BLE heart rate state and Vet-Gate recovery reading. */
@@ -164,6 +168,7 @@ class RideViewModel @Inject constructor(
     private val symmetryTracker = GaitSymmetryTracker()
     private val hrSamples = mutableListOf<Int>()
     private val track = mutableListOf<GeoPoint>()
+    private val rideFallEvents = mutableListOf<RideEventEntity>()
     private var rideStart = 0L
     private var warmupMs = 0L
     private var hasStartedFastWork = false
@@ -279,12 +284,17 @@ class RideViewModel @Inject constructor(
         _state.value = _state.value.copy(selectedRouteId = info.id, routeLengthMeters = length)
     }
 
-    fun start(horseId: String) {
+    /**
+     * Starts a ride. Pass [startPaused] = true to prepare everything before mounting (pause/standby);
+     * GPS measurement and distance counting begin only once [resumeRide] is tapped.
+     */
+    fun start(horseId: String, startPaused: Boolean = false) {
         if (job?.isActive == true) return
         viewModelScope.launch {
             val horse = repository.horse(horseId) ?: return@launch
             feedback.init()
             track.clear()
+            rideFallEvents.clear()
             spokenAlerts.clear()
             spokenPins.clear()
             hrSamples.clear()
@@ -292,16 +302,22 @@ class RideViewModel @Inject constructor(
             fallDetector.reset()
             fallAlarm.reset()
             voicePins = repository.voicePins()
-            announce("Ritt gestartet")
+            announce(if (startPaused) "Ritt vorbereitet – pausiert bis zum Losreiten" else "Ritt gestartet")
             rideStart = System.currentTimeMillis()
             warmupMs = 0L
             hasStartedFastWork = false
             cooldownDebtMs = 0L
             val routeId = _state.value.selectedRouteId
-            routeLength = RouteCatalog.lengthMeters(repository.route(routeId))
+            val activeRoutePts = if (_state.value.shownTrack.size >= 2) {
+                _state.value.shownTrack
+            } else {
+                repository.route(routeId)
+            }
+            routeLength = RouteCatalog.lengthMeters(activeRoutePts)
             val reqWarmup = if (horse.isYoung) 15.0 else 10.0
             _state.value = CockpitState(
                 running = true,
+                paused = startPaused,
                 horse = horse,
                 audioMode = settings.audioMode.value,
                 selectedRouteId = routeId,
@@ -315,15 +331,44 @@ class RideViewModel @Inject constructor(
                 navHint = _state.value.navHint,
                 ownPosition = _state.value.ownPosition,
                 bleHr = _state.value.bleHr,
-                bannerMessage = "Ritt gestartet",
+                bannerMessage = if (startPaused) "Bereit (Pausiert) – tippe „Messung starten“ beim Losreiten" else "Ritt gestartet",
             )
             val newId = UUID.randomUUID().toString()
             currentRideId = newId
             rideStore.begin(newId, horse.id, System.currentTimeMillis())
+            rideStore.paused = startPaused
             ContextCompat.startForegroundService(appContext, Intent(appContext, RideService::class.java))
             startMotionMonitoring()
             job = viewModelScope.launch { runRide(horse) }
         }
+    }
+
+    /** Pauses GPS distance/track measurement without ending the ride (e.g. gate, break, or preparing). */
+    fun pauseRide() {
+        if (!_state.value.running || _state.value.paused) return
+        rideStore.paused = true
+        _state.value = _state.value.copy(
+            paused = true,
+            currentSpeedKmh = 0.0,
+            gait = Gait.STANDSTILL,
+            bannerMessage = "Messung pausiert",
+        )
+        announce("Messung pausiert")
+    }
+
+    /** Starts or resumes GPS distance/track measurement after preparing or pausing. */
+    fun resumeRide() {
+        if (!_state.value.running || !_state.value.paused) return
+        rideStore.paused = false
+        _state.value = _state.value.copy(
+            paused = false,
+            bannerMessage = "Messung läuft",
+        )
+        announce("Messung gestartet")
+    }
+
+    fun togglePause() {
+        if (_state.value.paused) resumeRide() else pauseRide()
     }
 
     /**
@@ -351,7 +396,11 @@ class RideViewModel @Inject constructor(
             hasStartedFastWork = false
             cooldownDebtMs = 0L
             val routeId = _state.value.selectedRouteId
-            val routePts = repository.route(routeId)
+            val routePts = if (_state.value.shownTrack.size >= 2) {
+                _state.value.shownTrack
+            } else {
+                repository.route(routeId)
+            }
             routeLength = RouteCatalog.lengthMeters(routePts)
             val reqWarmup = if (horse.isYoung) 15.0 else 10.0
             _state.value = CockpitState(
@@ -412,11 +461,39 @@ class RideViewModel @Inject constructor(
         }
     }
 
-    /** Triggers the 30-second Dummy Fall Alarm countdown (for testing or real accelerometer spike). */
+    /**
+     * Triggers the 30-second Fall Alarm countdown and records the fall point as an event on the
+     * ride track & map. If the rider cancels (by tap or voice), the fall remains documented as
+     * "entschärft" and the ride continues seamlessly.
+     */
     fun triggerFallAlert(fromTestButton: Boolean = false) {
         if (fallAlarm.currentState == FallAlarm.State.COUNTING) return
         val now = System.currentTimeMillis()
         fallAlarm.start(now)
+        val pos = _state.value.trail.lastOrNull() ?: _state.value.ownPosition
+        if (pos != null) {
+            val fallEvent = RideEventEntity(
+                rideId = currentRideId ?: "",
+                lat = pos.lat,
+                lon = pos.lon,
+                timeMillis = now,
+                type = "NOTE",
+                label = if (fromTestButton) "Sturz-Test ausgelöst" else "Reitunfall / Sturz erkannt",
+                note = "Countdown gestartet",
+                source = "AUTO",
+            )
+            rideFallEvents += fallEvent
+            // Also show on the map immediately as a tracked incident marker
+            val fallHazard = HazardMarker(
+                id = "fall-$now",
+                location = pos,
+                type = HazardType.LOOSE_HORSE,
+                label = fallEvent.label,
+            )
+            _state.value = _state.value.copy(
+                radarEvents = _state.value.radarEvents + RadarEvent(fallHazard, pos, RelativeSide.AHEAD, 0.0),
+            )
+        }
         val msg = if (fromTestButton) {
             "Sturz-Test! 30 Sekunden Countdown – sage Alles gut oder tippe Abbrechen."
         } else {
@@ -456,10 +533,34 @@ class RideViewModel @Inject constructor(
         }
     }
 
-    fun cancelFallAlert() {
+    /** Checks spoken text during the fall countdown and cancels the alarm if reassuring keywords were spoken. */
+    fun handleFallVoiceTranscript(spoken: String): Boolean {
+        val norm = spoken.lowercase()
+        val okPhrases = listOf("alles gut", "okay", "ok", "abbrechen", "stopp", "stop", "mir geht es gut", "falsch", "entschärf", "weiter")
+        return if (okPhrases.any { norm.contains(it) }) {
+            cancelFallAlert(byVoice = true)
+            true
+        } else {
+            false
+        }
+    }
+
+    fun setFallVoiceListening(listening: Boolean) {
+        _state.value = _state.value.copy(fallVoiceListening = listening)
+    }
+
+    fun cancelFallAlert(byVoice: Boolean = false) {
         fallTimerJob?.cancel()
         if (fallAlarm.cancel()) {
-            announce("Sturzalarm abgebrochen. Alles gut.")
+            val idx = rideFallEvents.lastIndex
+            if (idx >= 0) {
+                val prev = rideFallEvents[idx]
+                rideFallEvents[idx] = prev.copy(
+                    label = "Sturz entschärft (${if (byVoice) "per Sprache" else "per Tipp"})",
+                    note = "Ritt fortgesetzt",
+                )
+            }
+            announce("Sturzalarm entschärft. Alles gut – Ritt läuft weiter.")
         } else {
             fallAlarm.reset()
         }
@@ -467,6 +568,8 @@ class RideViewModel @Inject constructor(
             fallState = FallAlarm.State.IDLE,
             fallRemainingSec = 0,
             fallMessage = null,
+            fallVoiceListening = false,
+            bannerMessage = if (_state.value.running) "Sturz entschärft – Ritt läuft weiter" else "Sturzalarm entschärft",
         )
     }
 
@@ -601,9 +704,10 @@ class RideViewModel @Inject constructor(
         )
     }
 
-    /** Shows a dynamically generated Stallwechsel loop on the map and prepares it for navigation. */
+    /** Shows a dynamically generated Stallwechsel loop on the map WITHOUT auto-starting voice navigation. */
     fun showGeneratedRoute(id: String, name: String, points: List<GeoPoint>) {
         if (_state.value.running || points.size < 2) return
+        navCoach.reset()
         _state.value = _state.value.copy(
             routeLengthMeters = RouteCatalog.lengthMeters(points),
             shownTrack = points,
@@ -615,14 +719,34 @@ class RideViewModel @Inject constructor(
         )
     }
 
+    /** Clears the currently displayed route preview & finished trail from the map (when not actively riding/navigating). */
+    fun clearMapOverlaysOnTabSwitch() {
+        if (_state.value.running || _state.value.navRouteId != null) return
+        navCoach.reset()
+        _state.value = _state.value.copy(
+            shownTrack = emptyList(),
+            shownRideId = null,
+            shownRouteName = null,
+            routeHidden = false,
+            navRouteId = null,
+            navHint = null,
+            trail = emptyList(),
+            radarEvents = emptyList(),
+        )
+    }
+
     /** Hides the route/navi overlay without forgetting the selected route, so it can be shown again. */
     fun hideRouteOverlay() {
         if (_state.value.running) return
         navCoach.reset()
         _state.value = _state.value.copy(
-            routeHidden = true,
+            shownTrack = emptyList(),
+            shownRideId = null,
+            shownRouteName = null,
+            routeHidden = false,
             navRouteId = null,
             navHint = null,
+            trail = emptyList(),
         )
     }
 
@@ -697,7 +821,7 @@ class RideViewModel @Inject constructor(
         val route = _state.value.shownTrack
         val status = NavigationGuidance.status(route, p) ?: return
         _state.value = _state.value.copy(navHint = NavigationGuidance.hint(status))
-        navCoach.messages(status).forEach { text -> announce(text) }
+        navCoach.messages(status, p).forEach { text -> announce(text) }
     }
 
     /** Starts navigation on the shown route. Stage 1: only the route is marked as the target. */
@@ -726,12 +850,13 @@ class RideViewModel @Inject constructor(
         _state.value = _state.value.copy(lastSummary = null, lastRideId = null)
     }
 
-    /** Renames the last finished ride and closes the summary popup. */
-    fun renameLastRideAndDismiss(name: String) {
+    /** Renames the last finished ride (with optional note) and closes the summary popup. */
+    fun renameLastRideAndDismiss(name: String, note: String = "") {
         val id = _state.value.lastRideId
-        val trimmed = name.trim()
-        if (id != null && trimmed.isNotEmpty()) {
-            viewModelScope.launch { repository.renameRide(id, trimmed, "") }
+        val trimmedName = name.trim()
+        val trimmedNote = note.trim()
+        if (id != null && (trimmedName.isNotEmpty() || trimmedNote.isNotEmpty())) {
+            viewModelScope.launch { repository.renameRide(id, trimmedName, trimmedNote) }
         }
         dismissSummary()
     }
@@ -749,11 +874,15 @@ class RideViewModel @Inject constructor(
 
     /**
      * Records the ride. The foreground service [RideService] keeps the GPS running with the
-     * screen off; its fixes arrive here and go through [processPoint].
+     * screen off; its fixes arrive here and go through [processPoint] when not paused.
      */
     private suspend fun runRide(horse: Horse) {
         var elapsedSec = 0
         RideService.fixes.collect { point: GeoPoint ->
+            if (_state.value.paused) {
+                _state.value = _state.value.copy(ownPosition = point)
+                return@collect
+            }
             processPoint(point, horse, elapsedSec++)
         }
     }
@@ -762,9 +891,13 @@ class RideViewModel @Inject constructor(
         val previous = track.lastOrNull()
         track += point
         if (previous != null) headingDeg = radar.bearingDeg(previous, point)
-        val dtMs = if (previous != null) (point.timeMillis - previous.timeMillis).coerceAtLeast(0L) else 0L
+        val dtMs = if (previous != null && telemetry.isContinuousSegment(previous, point)) {
+            (point.timeMillis - previous.timeMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
         val analysis = telemetry.analyze(track.toList())
-        val speedKmh = currentSpeedKmh(track)
+        val speedKmh = telemetry.smoothedSpeedKmh(track)
         val gait = telemetry.inferGait(speedKmh)
 
         // Warm-Up & Cool-Down Guardian: accumulate initial walk before first trot/canter/gallop;
@@ -798,10 +931,12 @@ class RideViewModel @Inject constructor(
         val newEvents = announce(alerts, point)
         announceNearPins(point)
         val progress = if (routeLength > 0) (analysis.distanceMeters / routeLength).coerceIn(0.0, 1.0) else 0.0
+        val profile = settings.riderProfile.value
         val calories = CalorieCalculator.estimate(
             gaitTimeMs = analysis.gaitTimeMs,
-            riderWeightKg = settings.riderProfile.value.weightKg,
+            riderWeightKg = profile.weightKg,
             horseWeightKg = horse.weightKg,
+            riderProfile = profile,
         )
         _state.value = _state.value.copy(
             elapsedSec = elapsedSec,
@@ -835,14 +970,6 @@ class RideViewModel @Inject constructor(
             }
         }
         return if (bestDist <= 60.0) bestSurface else null
-    }
-
-    private fun currentSpeedKmh(points: List<GeoPoint>): Double {
-        if (points.size < 2) return 0.0
-        val a = points[points.size - 2]
-        val b = points.last()
-        val dt = (b.timeMillis - a.timeMillis) / 1000.0
-        return if (dt > 0) telemetry.distanceMeters(a, b) / dt * 3.6 else 0.0
     }
 
     /** Speaks each voice pin within reach once per ride. */
@@ -891,11 +1018,13 @@ class RideViewModel @Inject constructor(
                 label = event.hazard.label,
                 source = "AUTO",
             )
-        }
+        } + rideFallEvents.map { it.copy(rideId = id) }
+        val profile = settings.riderProfile.value
         val calories = CalorieCalculator.estimate(
             gaitTimeMs = analysis.gaitTimeMs,
-            riderWeightKg = settings.riderProfile.value.weightKg,
+            riderWeightKg = profile.weightKg,
             horseWeightKg = horse.weightKg,
+            riderProfile = profile,
         )
         val (avgHr, maxHr) = VitalMonitor.stats(hrSamples)
         repository.saveRide(
@@ -919,6 +1048,7 @@ class RideViewModel @Inject constructor(
         feedback.shutdown()
         _state.value = _state.value.copy(
             running = false,
+            paused = false,
             isSimulating = false,
             lastSummary = analysis,
             lastRideId = id,

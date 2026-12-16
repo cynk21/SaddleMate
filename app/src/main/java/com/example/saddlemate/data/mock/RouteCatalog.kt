@@ -91,7 +91,33 @@ object RouteCatalog {
     fun lengthMeters(points: List<GeoPoint>): Double =
         points.zipWithNext().sumOf { (a, b) -> distanceMeters(a, b) }
 
-    private fun distanceMeters(a: GeoPoint, b: GeoPoint): Double {
+    /** Returns catalog routes whose start point is within [maxRadiusKm] of [center], paired with distance in km. */
+    fun withinRadiusKm(
+        context: Context,
+        center: GeoPoint,
+        maxRadiusKm: Double = 30.0,
+    ): List<Pair<RouteInfo, Double>> = routes.mapNotNull { info ->
+        val first = runCatching { load(context, info).firstOrNull() }.getOrNull() ?: return@mapNotNull null
+        val distKm = distanceMeters(center, first) / 1000.0
+        if (distKm <= maxRadiusKm) info to distKm else null
+    }
+
+    /** Human-readable German surface breakdown for a catalog route (e.g. "Feldweg · Schotterweg · Asphalt"). */
+    fun surfaceSummaryGerman(context: Context, route: RouteInfo): String {
+        val segs = SurfaceData.load(context, route)
+        val labels = segs.mapNotNull { s -> surfaceLabelGerman(s.surface) }.distinct()
+        return if (labels.isEmpty()) "Unbefestigte Wege" else labels.joinToString(" · ")
+    }
+
+    fun surfaceLabelGerman(surface: String?): String? = when (surface) {
+        "asphalt", "paved", "concrete", "concrete:plates", "paving_stones" -> "Asphalt / Pflaster"
+        "gravel", "fine_gravel", "compacted" -> "Schotterweg"
+        "dirt", "earth", "ground", "grass", "mud" -> "Feld- / Waldweg"
+        "sand" -> "Sandweg"
+        else -> null
+    }
+
+    fun distanceMeters(a: GeoPoint, b: GeoPoint): Double {
         val r = 6_371_000.0
         val dLat = Math.toRadians(b.lat - a.lat)
         val dLon = Math.toRadians(b.lon - a.lon)

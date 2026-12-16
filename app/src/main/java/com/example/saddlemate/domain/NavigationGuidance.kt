@@ -200,15 +200,29 @@ object NavigationGuidance {
 
         /** Set once the rider has moved along the route. Until then nothing is announced. */
         private var moved = false
+        private var firstSeenPoint: GeoPoint? = null
         private var firstRemainingM: Double? = null
 
-        fun messages(status: NavStatus): List<String> {
+        fun messages(status: NavStatus, currentPosition: GeoPoint? = null): List<String> {
             val out = mutableListOf<String>()
-            // Nothing is spoken before the rider has actually moved away from the start.
-            if (!moved) {
+            val pos = currentPosition
+            if (!moved && pos != null) {
+                val first = firstSeenPoint ?: pos.also { firstSeenPoint = it }
+                val movedDistM = meters(first, pos)
+                if (movedDistM >= MOVED_M) {
+                    moved = true
+                } else {
+                    return out
+                }
+            } else if (!moved) {
                 val first = firstRemainingM ?: status.remainingM.also { firstRemainingM = it }
-                if (first - status.remainingM >= MOVED_M) moved = true else return out
+                if (first - status.remainingM >= MOVED_M) {
+                    moved = true
+                } else {
+                    return out
+                }
             }
+
             if (!offRoute && status.offRouteM > OFF_ROUTE_M) {
                 offRoute = true
                 out += "Du bist von der Route abgekommen."
@@ -236,7 +250,7 @@ object NavigationGuidance {
                     out += if (mark >= 1000) "Noch einen Kilometer." else "Noch 500 Meter."
                 }
             }
-            if (!arrived && status.remainingM <= ARRIVE_M) {
+            if (!arrived && status.remainingM <= ARRIVE_M && moved) {
                 arrived = true
                 out += "Ziel erreicht."
             }

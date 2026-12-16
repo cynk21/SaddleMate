@@ -32,6 +32,8 @@ class LocationSource @Inject constructor(
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 result.locations.forEach { loc ->
+                    // Ignore coarse / poor indoor GPS fixes (> 35 m accuracy) that cause teleport lines & fake speed spikes.
+                    if (loc.hasAccuracy() && loc.accuracy > MAX_ACCURACY_M) return@forEach
                     trySend(
                         GeoPoint(
                             loc.latitude,
@@ -47,5 +49,9 @@ class LocationSource @Inject constructor(
         // Passing null there crashes with "invalid null looper".
         client.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
         awaitClose { client.removeLocationUpdates(callback) }
+    }
+
+    private companion object {
+        const val MAX_ACCURACY_M = 35f
     }
 }

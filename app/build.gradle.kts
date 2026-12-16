@@ -9,7 +9,9 @@ plugins {
 android {
     namespace = "com.example.saddlemate"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {
@@ -47,7 +49,11 @@ dependencies {
 
     // Offline speech recognition for voice pins (Apache 2.0). JNA as the Android aar.
     implementation(libs.vosk.android)
-    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+    implementation(libs.jna) {
+        artifact {
+            type = "aar"
+        }
+    }
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)

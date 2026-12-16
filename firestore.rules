@@ -1,0 +1,304 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/horses/{horseId}
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - horseId: string (required, immutable, 1..128 chars)
+    //   - name: string (required, 1..80 chars)
+    //   - ageYears: number (required, 0..60)
+    //   - hasLaminitisHistory: bool (required)
+    //   - kmSinceFarrier: number (required, >= 0)
+    //   - farrierIntervalKm: number (required, >= 1)
+    //   - breed: string (required, 0..80 chars)
+    //   - weightKg: number (required, >= 0)
+    //   - heightCm: number (required, >= 0)
+    //   - notes: string (required, 0..1000 chars)
+    //
+    // Collection: users/{userId}/mapPins/{pinId} & communityPins/{docId}
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - pinId: number (required, >= 0)
+    //   - lat: number (required, -90..90)
+    //   - lon: number (required, -180..180)
+    //   - timeMillis: number (required, immutable, >= 0)
+    //   - type: string (required, 1..64 chars)
+    //   - label: string (required, 1..200 chars)
+    //   - note: string (required, 0..500 chars)
+    //   - source: string (required, 1..32 chars)
+    //
+    // Collection: users/{userId}/feedbackTickets/{ticketId} & backlogTickets/{docId}
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - localId: number (required, >= 0)
+    //   - title: string (required, 1..80 chars)
+    //   - technicalSpec: string (required, 0..2000 chars)
+    //   - category: string (required, in ['ux_improvement'])
+    //   - impactScore: number (required, 1..10)
+    //   - complexityScore: number (required, 1..10)
+    //   - pipelineStatus: string (required, in ['new_triage', 'backlog_ranked', 'in_automated_dev', 'shipped_ota'])
+    //   - createdAtMillis: number (required, immutable, >= 0)
+    //
+    // Collection: users/{userId}/rideSessions/{rideId}
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - rideId: string (required, immutable, 1..128 chars)
+    //   - horseId: string (required, 1..128 chars)
+    //   - startedAtMillis: number (required, >= 0)
+    //   - totalDurationSec: number (required, >= 0)
+    //   - movingDurationSec: number (required, >= 0)
+    //   - distanceMeters: number (required, >= 0)
+    //   - avgSpeedKmh: number (required, >= 0)
+    //   - maxSpeedKmh: number (required, >= 0)
+    //   - elevationGainM: number (required, >= 0)
+    //   - elevationLossM: number (required, >= 0)
+    //   - riderCalories: number (required, >= 0)
+    //   - horseEnergyMcal: number (required, >= 0)
+    //   - welfareScore: number (required, 0..100)
+    //   - tendonLoad: number (required, >= 0)
+    //   - avgHorseHrBpm: number (required, >= 0)
+    //   - maxHorseHrBpm: number (required, >= 0)
+    //   - recoveryHr2MinBpm: number (required, >= 0)
+    //   - name: string (required, 0..120 chars)
+    //   - note: string (required, 0..500 chars)
+    //
+    // Collection: communityRoutes/{docId}
+    // Fields:
+    //   - uid: string (required, immutable, must equal request.auth.uid)
+    //   - rideId: string (required, immutable, 1..128 chars)
+    //   - authorLabel: string (required, 1..60 chars)
+    //   - name: string (required, 1..120 chars)
+    //   - distanceMeters: number (required, >= 0)
+    //   - points: string (required, 1..4000 chars)
+    //   - createdAtMillis: number (required, immutable, >= 0)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidNonNegNumber(val) {
+      return val is number && val >= 0;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+    function isValidHorse(data, userId) {
+      let allowed = [
+        'uid', 'horseId', 'name', 'ageYears', 'hasLaminitisHistory',
+        'kmSinceFarrier', 'farrierIntervalKm', 'breed', 'weightKg',
+        'heightCm', 'notes'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid == userId &&
+        isValidString(data.horseId, 1, 128) &&
+        isValidString(data.name, 1, 80) &&
+        data.ageYears is number && data.ageYears >= 0 && data.ageYears <= 60 &&
+        data.hasLaminitisHistory is bool &&
+        isValidNonNegNumber(data.kmSinceFarrier) &&
+        data.farrierIntervalKm is number && data.farrierIntervalKm >= 1 &&
+        isValidString(data.breed, 0, 80) &&
+        isValidNonNegNumber(data.weightKg) &&
+        isValidNonNegNumber(data.heightCm) &&
+        isValidString(data.notes, 0, 1000);
+    }
+
+    function isValidMapPin(data, userId) {
+      let allowed = [
+        'uid', 'pinId', 'lat', 'lon', 'timeMillis',
+        'type', 'label', 'note', 'source'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid == userId &&
+        isValidNonNegNumber(data.pinId) &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lon is number && data.lon >= -180 && data.lon <= 180 &&
+        isValidNonNegNumber(data.timeMillis) &&
+        isValidString(data.type, 1, 64) &&
+        isValidString(data.label, 1, 200) &&
+        isValidString(data.note, 0, 500) &&
+        isValidString(data.source, 1, 32);
+    }
+
+    function isValidFeedbackTicket(data, userId) {
+      let allowed = [
+        'uid', 'localId', 'title', 'technicalSpec', 'category',
+        'impactScore', 'complexityScore', 'pipelineStatus', 'createdAtMillis'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid == userId &&
+        isValidNonNegNumber(data.localId) &&
+        isValidString(data.title, 1, 80) &&
+        isValidString(data.technicalSpec, 0, 2000) &&
+        data.category in ['ux_improvement'] &&
+        data.impactScore is number && data.impactScore >= 1 && data.impactScore <= 10 &&
+        data.complexityScore is number && data.complexityScore >= 1 && data.complexityScore <= 10 &&
+        data.pipelineStatus in ['new_triage', 'backlog_ranked', 'in_automated_dev', 'shipped_ota'] &&
+        isValidNonNegNumber(data.createdAtMillis);
+    }
+
+    function isValidRideSession(data, userId) {
+      let allowed = [
+        'uid', 'rideId', 'horseId', 'startedAtMillis',
+        'totalDurationSec', 'movingDurationSec', 'distanceMeters',
+        'avgSpeedKmh', 'maxSpeedKmh', 'elevationGainM', 'elevationLossM',
+        'riderCalories', 'horseEnergyMcal', 'welfareScore', 'tendonLoad',
+        'avgHorseHrBpm', 'maxHorseHrBpm', 'recoveryHr2MinBpm', 'name', 'note'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid == userId &&
+        isValidString(data.rideId, 1, 128) &&
+        isValidString(data.horseId, 1, 128) &&
+        isValidNonNegNumber(data.startedAtMillis) &&
+        isValidNonNegNumber(data.totalDurationSec) &&
+        isValidNonNegNumber(data.movingDurationSec) &&
+        isValidNonNegNumber(data.distanceMeters) &&
+        isValidNonNegNumber(data.avgSpeedKmh) &&
+        isValidNonNegNumber(data.maxSpeedKmh) &&
+        isValidNonNegNumber(data.elevationGainM) &&
+        isValidNonNegNumber(data.elevationLossM) &&
+        isValidNonNegNumber(data.riderCalories) &&
+        isValidNonNegNumber(data.horseEnergyMcal) &&
+        data.welfareScore is number && data.welfareScore >= 0 && data.welfareScore <= 100 &&
+        isValidNonNegNumber(data.tendonLoad) &&
+        isValidNonNegNumber(data.avgHorseHrBpm) &&
+        isValidNonNegNumber(data.maxHorseHrBpm) &&
+        isValidNonNegNumber(data.recoveryHr2MinBpm) &&
+        isValidString(data.name, 0, 120) &&
+        isValidString(data.note, 0, 500);
+    }
+
+    function isValidCommunityRoute(data, userId) {
+      let allowed = [
+        'uid', 'rideId', 'authorLabel', 'name',
+        'distanceMeters', 'points', 'createdAtMillis'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid == userId &&
+        isValidString(data.rideId, 1, 128) &&
+        isValidString(data.authorLabel, 1, 60) &&
+        isValidString(data.name, 1, 120) &&
+        isValidNonNegNumber(data.distanceMeters) &&
+        isValidString(data.points, 1, 4000) &&
+        isValidNonNegNumber(data.createdAtMillis);
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared community pins across all authenticated riders
+    match /communityPins/{docId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidMapPin(request.resource.data, request.auth.uid);
+      allow update: if isDocOwner() &&
+        isValidMapPin(request.resource.data, request.auth.uid) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.timeMillis == resource.data.timeMillis;
+      allow delete: if isDocOwner();
+    }
+
+    // Shared community routes across all authenticated riders
+    match /communityRoutes/{docId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidCommunityRoute(request.resource.data, request.auth.uid);
+      allow update: if isDocOwner() &&
+        isValidCommunityRoute(request.resource.data, request.auth.uid) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.rideId == resource.data.rideId &&
+        request.resource.data.createdAtMillis == resource.data.createdAtMillis;
+      allow delete: if isDocOwner();
+    }
+
+    // Central backlog of User Stories across riders (owner-writable)
+    match /backlogTickets/{docId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidFeedbackTicket(request.resource.data, request.auth.uid);
+      allow update: if isDocOwner() &&
+        isValidFeedbackTicket(request.resource.data, request.auth.uid) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.createdAtMillis == resource.data.createdAtMillis;
+      allow delete: if isDocOwner();
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /horses/{horseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidHorse(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidHorse(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.horseId == resource.data.horseId;
+        allow delete: if isOwner(userId);
+      }
+
+      match /mapPins/{pinId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidMapPin(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidMapPin(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.timeMillis == resource.data.timeMillis;
+        allow delete: if isOwner(userId);
+      }
+
+      match /feedbackTickets/{ticketId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidFeedbackTicket(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidFeedbackTicket(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.createdAtMillis == resource.data.createdAtMillis;
+        allow delete: if isOwner(userId);
+      }
+
+      match /rideSessions/{rideId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidRideSession(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidRideSession(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.rideId == resource.data.rideId;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

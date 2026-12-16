@@ -53,6 +53,32 @@ class TelemetryEngineTest {
     fun analyze_emptyForSinglePoint() {
         assertEquals(RideAnalysis.EMPTY, engine.analyze(listOf(pt(0, 0))))
     }
+
+    @Test
+    fun analyze_skipsLongGpsDropoutStraightLinesAndFakeSpeedSpikes() {
+        // 2 continuous walk points (100 m in 60 s -> 6 km/h), then a 20-minute GPS dropout jumping 2 km
+        val pts = listOf(
+            GeoPoint(52.0, 14.0, 0L),
+            GeoPoint(52.0 + 100.0 / 111_320.0, 14.0, 60_000L),
+            GeoPoint(52.0 + 2100.0 / 111_320.0, 14.0, 1_260_000L),
+        )
+        val result = engine.analyze(pts)
+        // Must count only the continuous 100 m leg, NOT the 2000 m dropout jump
+        assertEquals(100.0, result.distanceMeters, 3.0)
+        assertTrue("Expected realistic speed < 10 km/h, got ${result.maxSpeedKmh}", result.maxSpeedKmh < 10.0)
+    }
+
+    @Test
+    fun smoothedSpeedKmh_averagesRecentContinuousFixes() {
+        val pts = listOf(
+            GeoPoint(52.0, 14.0, 0L),
+            GeoPoint(52.0 + 5.0 / 111_320.0, 14.0, 1_000L),
+            GeoPoint(52.0 + 10.0 / 111_320.0, 14.0, 2_000L),
+            GeoPoint(52.0 + 15.0 / 111_320.0, 14.0, 3_000L),
+        )
+        // 5 m/s = 18 km/h (canter)
+        assertEquals(18.0, engine.smoothedSpeedKmh(pts), 0.5)
+    }
 }
 
 class WelfareEngineTest {

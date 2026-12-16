@@ -1,6 +1,7 @@
 package com.example.saddlemate.store
 
 import android.content.Context
+import androidx.core.content.edit
 import com.example.saddlemate.domain.AudioMode
 import com.example.saddlemate.domain.RiderProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -43,56 +44,57 @@ class RideSettings @Inject constructor(
     val emergencyContact: StateFlow<Pair<String, String>> = _emergencyContact.asStateFlow()
 
     fun selectHorse(id: String?) {
-        prefs.edit().putString(KEY_HORSE, id).apply()
+        prefs.edit { putString(KEY_HORSE, id) }
         _activeHorseId.value = id
     }
 
     fun selectRoute(id: String) {
-        prefs.edit().putString(KEY_ROUTE, id).apply()
+        prefs.edit { putString(KEY_ROUTE, id) }
         _selectedRouteId.value = id
     }
 
     fun setAudioMode(mode: AudioMode) {
-        prefs.edit().putString(KEY_AUDIO, mode.name).apply()
+        prefs.edit { putString(KEY_AUDIO, mode.name) }
         _audioMode.value = mode
     }
 
     fun saveEmergencyContact(name: String, phone: String) {
         val n = name.trim()
         val p = phone.trim()
-        prefs.edit()
-            .putString(KEY_EMERGENCY_NAME, n)
-            .putString(KEY_EMERGENCY_PHONE, p)
-            .apply()
+        prefs.edit {
+            putString(KEY_EMERGENCY_NAME, n)
+                .putString(KEY_EMERGENCY_PHONE, p)
+        }
         _emergencyContact.value = Pair(n, p)
     }
 
     fun saveRiderProfile(profile: RiderProfile) {
-        prefs.edit()
-            .putString(KEY_RIDER_NAME, profile.name)
-            .putFloat(KEY_RIDER_WEIGHT, profile.weightKg.toFloat())
-            .putInt(KEY_RIDER_HEIGHT, profile.heightCm)
-            .putInt(KEY_RIDER_AGE, profile.ageYears)
-            .apply()
+        prefs.edit {
+            putString(KEY_RIDER_NAME, profile.name)
+                .putFloat(KEY_RIDER_WEIGHT, profile.weightKg.toFloat())
+                .putInt(KEY_RIDER_HEIGHT, profile.heightCm)
+                .putInt(KEY_RIDER_AGE, profile.ageYears)
+                .putString(KEY_RIDER_SEX, profile.sex)
+        }
         _riderProfile.value = profile
     }
 
-    private val _supabaseConfig = MutableStateFlow(
-        Pair(
-            prefs.getString(KEY_SUPABASE_URL, "") ?: "",
-            prefs.getString(KEY_SUPABASE_KEY, "") ?: "",
-        ),
+    private val _hiddenPinKeys = MutableStateFlow(
+        prefs.getStringSet(KEY_HIDDEN_PIN_KEYS, emptySet())?.toSet() ?: emptySet(),
     )
-    val supabaseConfig: StateFlow<Pair<String, String>> = _supabaseConfig.asStateFlow()
+    val hiddenPinKeys: StateFlow<Set<String>> = _hiddenPinKeys.asStateFlow()
 
-    fun saveSupabaseConfig(url: String, anonKey: String) {
-        val u = url.trim()
-        val k = anonKey.trim()
-        prefs.edit()
-            .putString(KEY_SUPABASE_URL, u)
-            .putString(KEY_SUPABASE_KEY, k)
-            .apply()
-        _supabaseConfig.value = Pair(u, k)
+    fun hidePinKey(key: String) {
+        val next = _hiddenPinKeys.value + key
+        prefs.edit { putStringSet(KEY_HIDDEN_PIN_KEYS, next) }
+        _hiddenPinKeys.value = next
+    }
+
+    fun hidePinKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val next = _hiddenPinKeys.value + keys
+        prefs.edit { putStringSet(KEY_HIDDEN_PIN_KEYS, next) }
+        _hiddenPinKeys.value = next
     }
 
     private fun loadRiderProfile(): RiderProfile = RiderProfile(
@@ -100,6 +102,7 @@ class RideSettings @Inject constructor(
         weightKg = prefs.getFloat(KEY_RIDER_WEIGHT, 70f).toDouble(),
         heightCm = prefs.getInt(KEY_RIDER_HEIGHT, 175),
         ageYears = prefs.getInt(KEY_RIDER_AGE, 35),
+        sex = prefs.getString(KEY_RIDER_SEX, "F") ?: "F",
     )
 
     private companion object {
@@ -110,9 +113,9 @@ class RideSettings @Inject constructor(
         const val KEY_RIDER_WEIGHT = "rider_weight_kg"
         const val KEY_RIDER_HEIGHT = "rider_height_cm"
         const val KEY_RIDER_AGE = "rider_age_years"
+        const val KEY_RIDER_SEX = "rider_sex"
         const val KEY_EMERGENCY_NAME = "emergency_name"
         const val KEY_EMERGENCY_PHONE = "emergency_phone"
-        const val KEY_SUPABASE_URL = "supabase_url"
-        const val KEY_SUPABASE_KEY = "supabase_anon_key"
+        const val KEY_HIDDEN_PIN_KEYS = "hidden_pin_keys"
     }
 }

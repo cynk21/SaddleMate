@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.saddlemate.data.local.RideEventEntity
 import com.example.saddlemate.data.mock.MockData
@@ -281,31 +282,29 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
             }
         }
 
-        // Navigation: when a route is selected, it can be hidden and cleanly shown again with 1 tap.
-        if (state.shownRideId != null) {
-            if (state.routeHidden) {
-                OutlinedButton(
-                    onClick = { viewModel.showRouteOverlay() },
-                    modifier = Modifier.padding(bottom = 80.dp).align(Alignment.BottomCenter),
-                ) {
-                    Text("Route & Navi einblenden")
-                }
-            } else {
-                Row(
-                    modifier = Modifier.padding(bottom = 80.dp).align(Alignment.BottomCenter),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+        // Navigation & clear-overlay bar: shown whenever a route or finished ride track is visible on the map.
+        val hasOverlayTrack = state.shownRideId != null || (!state.running && state.trail.isNotEmpty())
+        if (hasOverlayTrack) {
+            Row(
+                modifier = Modifier.padding(bottom = 80.dp).align(Alignment.BottomCenter),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.shownRideId != null) {
                     Button(
                         onClick = {
                             if (state.navRouteId == null) viewModel.startNavigation() else viewModel.stopNavigation()
                         },
+                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(if (state.navRouteId == null) "Navi starten" else "Navi beenden")
                     }
-                    if (!state.running) {
-                        OutlinedButton(onClick = { viewModel.hideRouteOverlay() }) {
-                            Text("Ausblenden")
-                        }
+                }
+                if (!state.running) {
+                    OutlinedButton(
+                        onClick = { viewModel.hideRouteOverlay() },
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Route entfernen")
                     }
                 }
             }
@@ -316,12 +315,23 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
             SurfaceLegend(modifier = Modifier.padding(16.dp).align(Alignment.BottomStart))
         }
 
-        // Start / stop, bottom centre.
-        Button(
-            onClick = { viewModel.toggleRide() },
+        // Start / Pause / Stop, bottom centre.
+        Row(
             modifier = Modifier.padding(16.dp).align(Alignment.BottomCenter),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(if (state.running) "Ritt beenden" else "Ritt starten")
+            if (state.running) {
+                Button(onClick = { viewModel.togglePause() }, shape = RoundedCornerShape(16.dp)) {
+                    Text(if (state.paused) "Messung starten" else "Pause")
+                }
+                OutlinedButton(onClick = { viewModel.stop() }, shape = RoundedCornerShape(16.dp)) {
+                    Text("Beenden")
+                }
+            } else {
+                Button(onClick = { viewModel.toggleRide() }, shape = RoundedCornerShape(16.dp)) {
+                    Text("Ritt starten")
+                }
+            }
         }
     }
 
@@ -442,12 +452,8 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
             confirmButton = {
                 Button(onClick = {
                     val note = "Eindruck: $trailDifficulty · Boden: $soilDepth"
-                    val finalName = rideName.trim().ifEmpty { "" }
-                    if (finalName.isNotEmpty()) {
-                        viewModel.renameLastRideAndDismiss("$finalName ($trailDifficulty)")
-                    } else {
-                        viewModel.renameLastRideAndDismiss(note)
-                    }
+                    val finalName = rideName.trim()
+                    viewModel.renameLastRideAndDismiss(finalName, note)
                 }) {
                     Text("Speichern & Schließen")
                 }
@@ -524,7 +530,7 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
                                         Icon(
                                             imageVector = markIconVector(iconInfo),
                                             contentDescription = kind.name,
-                                            tint = Color(android.graphics.Color.parseColor(iconInfo.colorHex)),
+                                            tint = Color(iconInfo.colorHex.toColorInt()),
                                         )
                                         Text(kind.name, style = MaterialTheme.typography.labelSmall)
                                     }
@@ -754,21 +760,23 @@ private fun SurfaceLegend(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
         tonalElevation = 2.dp,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            LegendLineRow(color = Color(0xFF1A237E), dashed = false, label = "Befestigt")
-            LegendLineRow(color = Color(0xFF6D4C41), dashed = true, label = "Unbefestigt")
+            LegendLineRow(color = Color(0xFF1A237E), dash = null, label = "Asphalt / Befestigt")
+            LegendLineRow(color = Color(0xFFE65100), dash = floatArrayOf(8f, 4f), label = "Schotterweg")
+            LegendLineRow(color = Color(0xFF2E7D32), dash = floatArrayOf(3f, 5f), label = "Feld- / Waldweg")
+            LegendLineRow(color = Color(0xFFF9A825), dash = floatArrayOf(12f, 4f), label = "Sandweg")
         }
     }
 }
 
 @Composable
-private fun LegendLineRow(color: Color, dashed: Boolean, label: String) {
+private fun LegendLineRow(color: Color, dash: FloatArray?, label: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -779,7 +787,7 @@ private fun LegendLineRow(color: Color, dashed: Boolean, label: String) {
                 start = Offset(0f, size.height / 2),
                 end = Offset(size.width, size.height / 2),
                 strokeWidth = 5f,
-                pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) else null,
+                pathEffect = dash?.let { PathEffect.dashPathEffect(it, 0f) },
             )
         }
         Text(label, style = MaterialTheme.typography.labelSmall)
@@ -920,8 +928,8 @@ private fun drawSurface(style: Style, segments: List<SurfaceSegment>, visible: B
     SurfaceLine.entries.forEachIndexed { i, kind ->
         style.addLayer(
             LineLayer("surface-layer-$i", SURFACE_SOURCE_ID).withProperties(
-                PropertyFactory.lineColor("#1A237E"),
-                PropertyFactory.lineWidth(4f),
+                PropertyFactory.lineColor(colorFor(kind)),
+                PropertyFactory.lineWidth(4.5f),
                 PropertyFactory.lineDasharray(dashFor(kind)),
                 // Only from zoom 13 on; below that the surface lines stay hidden.
                 PropertyFactory.lineOpacity(
@@ -930,6 +938,13 @@ private fun drawSurface(style: Style, segments: List<SurfaceSegment>, visible: B
             ).withFilter(Expression.eq(Expression.get("kind"), Expression.literal(kind.name))),
         )
     }
+}
+
+private fun colorFor(kind: SurfaceLine): String = when (kind) {
+    SurfaceLine.SOLID -> "#1A237E"       // Asphalt / Pflaster
+    SurfaceLine.SHORT_DASH -> "#E65100"  // Schotterweg / Befestigt
+    SurfaceLine.DOTTED -> "#2E7D32"      // Feld- / Wald- / Wiesenweg
+    SurfaceLine.LONG_DASH -> "#F9A825"   // Sandweg
 }
 
 private const val SURFACE_SOURCE_ID = "surface-source"
@@ -958,13 +973,21 @@ private fun drawOwnPosition(style: Style, p: GeoPoint?) {
     )
 }
 
-/** Rebuilds the ridden track: one coloured segment per consecutive pair of fixes. */
+/**
+ * Rebuilds the ridden track: one coloured segment per continuous pair of fixes,
+ * skipping long GPS dropout gaps (> 60 s or > 250 m) so no false straight lines appear.
+ */
 private fun drawTrail(style: Style, trail: List<GeoPoint>) {
     clearLayer(style, TRAIL_SOURCE_ID, SpeedBand.entries.map { "$TRAIL_LAYER_PREFIX${it.name}" })
     if (trail.size < 2) return
 
-    val features = trail.zipWithNext().mapIndexed { index, (a, b) ->
-        val band = SpeedBands.of(speedKmh(a, b))
+    val features = trail.zipWithNext().mapIndexedNotNull { index, (a, b) ->
+        val dtSec = (b.timeMillis - a.timeMillis) / 1000.0
+        val distM = haversine(a, b)
+        if (dtSec <= 0.0 || dtSec > 60.0 || distM > 250.0) return@mapIndexedNotNull null
+        val kmh = distM / dtSec * 3.6
+        if (kmh > 65.0) return@mapIndexedNotNull null
+        val band = SpeedBands.of(kmh)
         Feature.fromGeometry(
             LineString.fromLngLats(listOf(Point.fromLngLat(a.lon, a.lat), Point.fromLngLat(b.lon, b.lat))),
         ).apply {
@@ -972,6 +995,7 @@ private fun drawTrail(style: Style, trail: List<GeoPoint>) {
             addNumberProperty("index", index)
         }
     }
+    if (features.isEmpty()) return
 
     style.addSource(GeoJsonSource(TRAIL_SOURCE_ID, FeatureCollection.fromFeatures(features)))
     SpeedBand.entries.forEach { band ->
@@ -1061,12 +1085,6 @@ private fun drawEvents(style: Style, events: List<RadarEvent>, visible: Boolean)
 private fun clearLayer(style: Style, sourceId: String, layerIds: List<String>) {
     layerIds.forEach { id -> style.getLayer(id)?.let { style.removeLayer(it) } }
     style.getSource(sourceId)?.let { style.removeSource(it) }
-}
-
-private fun speedKmh(a: GeoPoint, b: GeoPoint): Double {
-    val dt = (b.timeMillis - a.timeMillis) / 1000.0
-    if (dt <= 0) return 0.0
-    return haversine(a, b) / dt * 3.6
 }
 
 private fun haversine(a: GeoPoint, b: GeoPoint): Double {

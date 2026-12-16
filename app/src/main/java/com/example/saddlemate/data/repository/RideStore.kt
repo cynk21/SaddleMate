@@ -22,6 +22,10 @@ class RideStore @Inject constructor(
     var activeRideId: String? = null
         private set
 
+    /** True while ride is prepared/paused: fixes are not persisted until resumed. */
+    @Volatile
+    var paused: Boolean = false
+
     /** Starts a ride: creates its row so the track can reference it. */
     suspend fun begin(rideId: String, horseId: String, startedAtMillis: Long) {
         rideDao.insertRide(
@@ -38,15 +42,18 @@ class RideStore @Inject constructor(
                 warnings = "",
             ),
         )
+        paused = false
         activeRideId = rideId
     }
 
     fun end() {
         activeRideId = null
+        paused = false
     }
 
-    /** Stores one fix of the running ride. Ignored when no ride runs. */
+    /** Stores one fix of the running ride. Ignored when no ride runs or while paused. */
     suspend fun appendSample(point: GeoPoint) {
+        if (paused) return
         val id = activeRideId ?: return
         rideDao.insertSamples(
             listOf(RideSampleEntity(rideId = id, lat = point.lat, lon = point.lon, timeMillis = point.timeMillis)),

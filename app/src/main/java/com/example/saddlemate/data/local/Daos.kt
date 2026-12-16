@@ -92,6 +92,9 @@ interface RideDao {
     @Delete
     suspend fun deleteEvent(event: RideEventEntity)
 
+    @Query("DELETE FROM ride_events WHERE id = :id OR (timeMillis = :timeMillis AND label = :label)")
+    suspend fun deleteEventMatching(id: Long, timeMillis: Long, label: String)
+
     @Query("UPDATE rides SET visibility = :visibility WHERE id = :rideId")
     suspend fun setVisibility(rideId: String, visibility: String)
 

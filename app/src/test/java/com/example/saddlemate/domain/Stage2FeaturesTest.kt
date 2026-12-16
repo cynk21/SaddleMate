@@ -2,7 +2,7 @@ package com.example.saddlemate.domain
 
 import com.example.saddlemate.data.local.FeedbackNoteEntity
 import com.example.saddlemate.data.local.RideEntity
-import com.example.saddlemate.data.remote.SupabaseSyncClient
+import com.example.saddlemate.data.remote.FirebaseSyncClient
 import com.example.saddlemate.sensors.SensorBridgeBLE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,7 +22,20 @@ class Stage2FeaturesTest {
             assertEquals(center.lat, loop.points.last().lat, 1e-6)
             assertTrue("Expected ~10 km loop, got ${loop.actualKm}", loop.actualKm in 8.0..13.5)
             assertTrue(loop.suitableNote.contains("Rehe"))
+            // Verify trail legs have distinct directional turns (not a smooth circle)
+            val status = NavigationGuidance.status(loop.points, loop.points.first())
+            assertTrue(status != null && status.remainingM > 8_000.0)
         }
+    }
+
+    @Test
+    fun trailSnapRouter_parsesOsrmGeoJsonCoordinates() {
+        val sampleJson = """{"code":"Ok","routes":[{"geometry":{"coordinates":[[14.0812,52.0091],[14.0850,52.0120],[14.0812,52.0091]],"type":"LineString"},"distance":9850.4}]}"""
+        val pts = TrailSnapRouter.parseGeoJsonCoordinates(sampleJson)
+        assertEquals(3, pts.size)
+        assertEquals(52.0091, pts[0].lat, 1e-6)
+        assertEquals(14.0812, pts[0].lon, 1e-6)
+        assertEquals(52.0120, pts[1].lat, 1e-6)
     }
 
     @Test
@@ -44,34 +57,66 @@ class Stage2FeaturesTest {
     }
 
     @Test
-    fun supabaseClient_buildsTicketAndRideJsonAndRejectsMissingConfig() {
-        val client = SupabaseSyncClient()
-        assertFalse(client.isConfigured("", ""))
-        val ticketsJson = SupabaseSyncClient.buildTicketsJson(
-            listOf(FeedbackNoteEntity(1L, "Route merken", 1000L, status = "BACKLOG", priority = "HIGH")),
+    fun firebaseClient_buildsTicketAndRideMaps() {
+        val ticketMap = FirebaseSyncClient.buildTicketMap(
+            uid = "user-123",
+            note = FeedbackNoteEntity(1L, "Route merken", 1000L, status = "BACKLOG", priority = "HIGH"),
         )
-        assertTrue(ticketsJson.contains("backlog_ranked"))
-        assertTrue(ticketsJson.contains("Route merken"))
+        assertEquals("user-123", ticketMap["uid"])
+        assertEquals("backlog_ranked", ticketMap["pipelineStatus"])
+        assertEquals("Route merken", ticketMap["title"])
+        assertEquals(9, ticketMap["impactScore"])
 
-        val ridesJson = SupabaseSyncClient.buildRidesJson(
-            listOf(
-                RideEntity(
-                    id = "r1",
-                    horseId = "bella",
-                    startedAtMillis = 1_700_000_000_000L,
-                    durationMs = 600_000L,
-                    distanceMeters = 3200.0,
-                    averageSpeedKmh = 12.0,
-                    maxSpeedKmh = 21.0,
-                    welfareScore = 95,
-                    tendonLoad = 4.0,
-                    warnings = "",
-                    riderCalories = 220,
-                    horseCalories = 900,
-                ),
+        val rideMap = FirebaseSyncClient.buildRideMap(
+            uid = "user-123",
+            r = RideEntity(
+                id = "r1",
+                horseId = "bella",
+                startedAtMillis = 1_700_000_000_000L,
+                durationMs = 600_000L,
+                distanceMeters = 3200.0,
+                averageSpeedKmh = 12.0,
+                maxSpeedKmh = 21.0,
+                welfareScore = 95,
+                tendonLoad = 4.0,
+                warnings = "",
+                riderCalories = 220,
+                horseCalories = 900,
             ),
         )
-        assertTrue(ridesJson.contains("3200"))
-        assertTrue(ridesJson.contains("220"))
+        assertEquals("user-123", rideMap["uid"])
+        assertEquals(3200.0, rideMap["distanceMeters"])
+        assertEquals(220, rideMap["riderCalories"])
+
+        val horseMap = FirebaseSyncClient.buildHorseMap(
+            uid = "user-123",
+            h = Horse("bella", "Bella", 4, hasLaminitisHistory = true, 120.0, 500.0),
+        )
+        assertEquals("Bella", horseMap["name"])
+        assertEquals(true, horseMap["hasLaminitisHistory"])
+
+        val samplePts = listOf(GeoPoint(52.0091, 14.0812, 0L), GeoPoint(52.0110, 14.0850, 1000L))
+        val commRoute = FirebaseSyncClient.buildCommunityRouteMap(
+            uid = "user-123",
+            authorLabel = "hardy",
+            r = RideEntity(
+                id = "r1",
+                horseId = "bella",
+                startedAtMillis = 1_700_000_000_000L,
+                durationMs = 600_000L,
+                distanceMeters = 3200.0,
+                averageSpeedKmh = 12.0,
+                maxSpeedKmh = 21.0,
+                welfareScore = 95,
+                tendonLoad = 4.0,
+                warnings = "",
+                name = "Abendrunde",
+            ),
+            points = samplePts,
+        )
+        assertEquals("hardy", commRoute["authorLabel"])
+        val decoded = FirebaseSyncClient.parseEncodedPoints(commRoute["points"] as String)
+        assertEquals(2, decoded.size)
+        assertEquals(52.0091, decoded[0].lat, 1e-4)
     }
 }

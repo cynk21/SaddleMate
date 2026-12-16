@@ -1,5 +1,6 @@
 package com.example.saddlemate.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,10 +27,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.toColorInt
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.saddlemate.data.local.RideEventEntity
 import com.example.saddlemate.domain.MarkIcon
+import com.example.saddlemate.ui.components.MetricPill
+import com.example.saddlemate.ui.components.ScreenHeroHeader
+import com.example.saddlemate.ui.components.SectionCard
+import com.example.saddlemate.ui.icons.HorseIcons
 import com.example.saddlemate.ui.map.markIconVector
 import com.example.saddlemate.ui.viewmodels.RideDetailViewModel
 
@@ -59,17 +66,25 @@ fun RideDetailScreen(viewModel: RideDetailViewModel = hiltViewModel(), onDeleted
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(ride?.name?.ifBlank { "Ritt" } ?: "Ritt", style = MaterialTheme.typography.headlineMedium)
+        ScreenHeroHeader(
+            title = ride?.name?.ifBlank { "Ritt-Details" } ?: "Ritt-Details",
+            subtitle = if (ride != null) {
+                "${"%.2f".format(ride.distanceMeters / 1000)} km · ${ride.durationMs / 60_000} min · ${if (ride.visibility == "public") "Öffentlich" else "Privat"}"
+            } else {
+                "Ritt nicht gefunden"
+            },
+            icon = HorseIcons.HorseShoe,
+        )
         if (ride == null) {
-            Text("Ritt nicht gefunden.")
             return@Column
         }
 
         Text(
             "Tippe auf die Strecke, um die Stelle für ein neues Ereignis zu wählen.",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SpeedLegend()
         RideMapPreview(
@@ -79,33 +94,91 @@ fun RideDetailScreen(viewModel: RideDetailViewModel = hiltViewModel(), onDeleted
             onTrackPick = { viewModel.pickTrackIndex(it) },
         )
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Strecke: ${"%.2f".format(ride.distanceMeters / 1000)} km")
-                Text("Dauer: ${ride.durationMs / 60_000} min")
-                Text("Ø ${"%.1f".format(ride.averageSpeedKmh)} km/h · max ${"%.1f".format(ride.maxSpeedKmh)} km/h")
-                Text("Route: ${ride.routeId.ifEmpty { "keine" }}")
-                if (ride.riderCalories > 0 || ride.horseCalories > 0) {
-                    Text("Kalorien: Reiter ~${ride.riderCalories} kcal · Pferd ~${ride.horseCalories} kcal")
-                }
-                if (ride.avgHorseHrBpm > 0 || ride.recoveryHr2MinBpm > 0) {
-                    Text(
-                        "Pferde-Puls: Ø ${ride.avgHorseHrBpm} / Max ${ride.maxHorseHrBpm} bpm" +
-                            if (ride.recoveryHr2MinBpm > 0) " · Erholung ${ride.recoveryHr2MinBpm} bpm" else "",
-                    )
-                }
-                if (ride.ascentM > 0 || ride.descentM > 0) {
-                    Text("ca. ${"%.0f".format(ride.ascentM)} m auf · ${"%.0f".format(ride.descentM)} m ab")
-                }
+        SectionCard(title = "Ritt-Statistik") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetricPill(
+                    label = "Strecke",
+                    value = "${"%.2f".format(ride.distanceMeters / 1000)} km",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricPill(
+                    label = "Dauer",
+                    value = "${ride.durationMs / 60_000} min",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricPill(
+                    label = "Ø Tempo",
+                    value = "${"%.1f".format(ride.averageSpeedKmh)} km/h",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetricPill(
+                    label = "Max Tempo",
+                    value = "${"%.1f".format(ride.maxSpeedKmh)} km/h",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricPill(
+                    label = "Reiter kcal",
+                    value = if (ride.riderCalories > 0) "${ride.riderCalories} kcal" else "—",
+                    modifier = Modifier.weight(1f),
+                )
+                MetricPill(
+                    label = "Pferd kcal",
+                    value = if (ride.horseCalories > 0) "${ride.horseCalories} kcal" else "—",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (ride.avgHorseHrBpm > 0 || ride.recoveryHr2MinBpm > 0) {
+                Text(
+                    "Pferde-Puls: Ø ${ride.avgHorseHrBpm} / Max ${ride.maxHorseHrBpm} bpm" +
+                        if (ride.recoveryHr2MinBpm > 0) " · Erholung ${ride.recoveryHr2MinBpm} bpm" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (ride.ascentM > 0 || ride.descentM > 0) {
+                Text(
+                    "Höhenmeter: ca. ${"%.0f".format(ride.ascentM)} m auf · ${"%.0f".format(ride.descentM)} m ab",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
+        val context = LocalContext.current
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    val shareText = buildString {
+                        append("🐴 SaddleMate Ausritt")
+                        if (ride.name.isNotBlank()) append(": ${ride.name}")
+                        append("\n📏 Strecke: ${"%.2f".format(ride.distanceMeters / 1000)} km")
+                        append("\n⏱️ Dauer: ${ride.durationMs / 60_000} min")
+                        append("\n⚡ Ø ${"%.1f".format(ride.averageSpeedKmh)} km/h (max ${"%.1f".format(ride.maxSpeedKmh)} km/h)")
+                        if (ride.ascentM > 0 || ride.descentM > 0) {
+                            append("\n⛰️ +${ride.ascentM.toInt()} m / -${ride.descentM.toInt()} m")
+                        }
+                        if (ride.note.isNotBlank()) append("\n📝 ${ride.note}")
+                        append("\n#SaddleMate #Ausreiten")
+                    }
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Ausritt teilen"))
+                },
+            ) { Text("Teilen") }
             OutlinedButton(onClick = { renaming = true }) { Text("Benennen") }
             OutlinedButton(onClick = { viewModel.setVisibility(if (ride.visibility == "public") "private" else "public") }) {
-                Text(if (ride.visibility == "public") "Privat machen" else "Öffentlich machen")
+                Text(if (ride.visibility == "public") "Privat" else "Öffentlich")
             }
-            OutlinedButton(onClick = { viewModel.deleteRide(onDone = onDeleted) }) { Text("Ritt löschen") }
+            OutlinedButton(onClick = { viewModel.deleteRide(onDone = onDeleted) }) { Text("Löschen") }
         }
 
         Text("Ereignisse", style = MaterialTheme.typography.titleMedium)
@@ -222,7 +295,7 @@ private fun EventDialog(
                                         imageVector = markIconVector(iconInfo),
                                         contentDescription = name,
                                         tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                                        else Color(android.graphics.Color.parseColor(iconInfo.colorHex)),
+                                        else Color(iconInfo.colorHex.toColorInt()),
                                     )
                                     Text(name, style = MaterialTheme.typography.labelSmall)
                                 }

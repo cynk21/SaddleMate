@@ -1,9 +1,9 @@
 package com.example.saddlemate.ui.map
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
 import com.example.saddlemate.R
 import com.example.saddlemate.domain.MarkIcon
 import org.maplibre.android.maps.Style
@@ -19,7 +19,7 @@ object MarkIconBitmaps {
     fun register(context: Context, style: Style, sizePx: Int = 64) {
         MarkIcon.entries.forEach { icon ->
             val drawable = ContextCompat.getDrawable(context, drawableFor(icon)) ?: return@forEach
-            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val bitmap = createBitmap(sizePx, sizePx)
             val canvas = Canvas(bitmap)
             drawable.setBounds(0, 0, sizePx, sizePx)
             drawable.draw(canvas)

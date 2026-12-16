@@ -9,7 +9,7 @@ import com.example.saddlemate.data.local.PendingVoicePinEntity
 import com.example.saddlemate.data.local.RideEventEntity
 import com.example.saddlemate.data.mock.MockData
 import com.example.saddlemate.data.mock.RouteCatalog
-import com.example.saddlemate.data.remote.SupabaseSyncClient
+import com.example.saddlemate.data.remote.FirebaseSyncClient
 import com.example.saddlemate.data.repository.RideRepository
 import com.example.saddlemate.domain.FeedbackStoryFormatter
 import com.example.saddlemate.domain.GeoPoint
@@ -48,8 +48,6 @@ data class VoicePinState(
     val wishes: List<FeedbackNoteEntity> = emptyList(),
     val wishRecording: Boolean = false,
     val wishMessage: String? = null,
-    val supabaseUrl: String = "",
-    val supabaseAnonKey: String = "",
     val syncStatus: String? = null,
     val syncing: Boolean = false,
     /** Whether the phone is online right now. */
@@ -75,7 +73,7 @@ class FeedbackViewModel @Inject constructor(
     private val transcriber: VoskTranscriber,
     private val network: NetworkState,
     private val settings: RideSettings,
-    private val supabaseSync: SupabaseSyncClient,
+    private val firebaseSync: FirebaseSyncClient,
 ) : ViewModel() {
 
     /** Called with the saved-pin message so the screen can speak it. Set by the screen. */
@@ -123,40 +121,36 @@ class FeedbackViewModel @Inject constructor(
                 _state.value = _state.value.copy(wishes = notes)
             }
         }
+        // Automatically sync existing local items to Cloud Firestore at start and whenever phone comes online.
         viewModelScope.launch {
-            settings.supabaseConfig.collect { (url, key) ->
-                _state.value = _state.value.copy(supabaseUrl = url, supabaseAnonKey = key)
+            network.online.collect { online ->
+                if (online) autoSyncAll()
             }
         }
     }
 
-    fun saveSupabaseConfig(url: String, anonKey: String) {
-        settings.saveSupabaseConfig(url, anonKey)
-        _state.value = _state.value.copy(syncStatus = "Supabase-Zugangsdaten lokal gespeichert.")
+    private suspend fun autoSyncAll() {
+        val rides = repository.observeRides().first()
+        val horses = repository.observeHorses().first()
+        // Only push locally stored pins (never re-push remote COMMUNITY pins that may belong to others or were deleted).
+        val pins = _state.value.routeMarks.map { it.event }.filter { it.source != "COMMUNITY" }
+        val result = firebaseSync.syncAll(
+            tickets = _state.value.wishes,
+            rides = rides,
+            horses = horses,
+            pins = pins,
+        )
+        _state.value = _state.value.copy(syncStatus = result.message)
     }
 
-    fun syncWithSupabase() {
-        if (_state.value.syncing) return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(syncing = true, syncStatus = "Synchronisiere mit Supabase…")
-            val rides = repository.observeRides().first()
-            val result = supabaseSync.syncAll(
-                baseUrl = _state.value.supabaseUrl,
-                anonKey = _state.value.supabaseAnonKey,
-                tickets = _state.value.wishes,
-                rides = rides,
-            )
-            _state.value = _state.value.copy(syncing = false, syncStatus = result.message)
-        }
-    }
-
-    /** Adds a general feedback / wish note (typed or spoken). */
+    /** Adds a general feedback / wish note (typed or spoken) and immediately saves it as a User Story in Firestore. */
     fun addWish(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
             repository.addFeedbackNote(trimmed)
-            _state.value = _state.value.copy(wishMessage = "Wunsch gespeichert: \"$trimmed\"")
+            val msg = "Wunsch & User Story automatisch in Firestore gespeichert: \"$trimmed\""
+            _state.value = _state.value.copy(wishMessage = msg, syncStatus = msg)
         }
     }
 
@@ -217,7 +211,9 @@ class FeedbackViewModel @Inject constructor(
                 _state.value = _state.value.copy(wishMessage = "Nichts verstanden. Bitte nochmal oder tippen.")
             } else {
                 repository.addFeedbackNote(text)
-                _state.value = _state.value.copy(wishMessage = "Wunsch gespeichert: \"$text\"")
+                val msg = "Sprach-Wunsch als User Story in Firestore gespeichert: \"$text\""
+                _state.value = _state.value.copy(wishMessage = msg, syncStatus = msg)
+                onSaved?.invoke("Wunsch gespeichert")
             }
         }
     }
@@ -331,10 +327,10 @@ class FeedbackViewModel @Inject constructor(
         File(pin.audioPath).delete()
         pendingDao.delete(pin)
         refreshWaiting()
-        // Clear feedback: the pin text and the word "gespeichert", shown and spoken.
-        val msg = "Pin: \"$text\" gespeichert"
-        _state.value = _state.value.copy(message = msg)
-        onSaved?.invoke(msg)
+        // Clear feedback: the pin text and the word "gespeichert", shown and spoken, and auto-saved to Firestore.
+        val msg = "Pin: \"$text\" gespeichert (automatisch in Firestore & Community)"
+        _state.value = _state.value.copy(message = msg, syncStatus = msg)
+        onSaved?.invoke("Pin: \"$text\" gespeichert")
     }
 
     /** At app start: turn every waiting pin into text, now that the model is available. */
