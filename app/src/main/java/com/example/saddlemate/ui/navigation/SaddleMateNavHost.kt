@@ -211,6 +211,7 @@ fun SaddleMateNavHost() {
         FloatingCompanionOverlay(
             entitlement = rideViewModel.companionEntitlement,
             turns = rideState.companionTurns,
+            pendingAction = rideState.companionPendingAction,
             listening = rideState.companionListening,
             thinking = rideState.companionThinking,
             onStartVoiceInput = {
@@ -223,6 +224,8 @@ fun SaddleMateNavHost() {
                 }
             },
             onSendText = rideViewModel::askAiCompanion,
+            onConfirmAction = rideViewModel::confirmAiAction,
+            onDismissAction = rideViewModel::dismissAiAction,
             onResetChat = rideViewModel::resetAiCompanionChat,
         )
     }

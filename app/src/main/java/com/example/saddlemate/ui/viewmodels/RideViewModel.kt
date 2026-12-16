@@ -21,6 +21,7 @@ import com.example.saddlemate.domain.FallDetector
 import com.example.saddlemate.domain.Gait
 import com.example.saddlemate.domain.GaitSymmetryTracker
 import com.example.saddlemate.domain.GeoPoint
+import com.example.saddlemate.aicompanion.CompanionAction
 import com.example.saddlemate.aicompanion.CompanionEntitlement
 import com.example.saddlemate.aicompanion.CompanionTurn
 import com.example.saddlemate.aicompanion.RideAiCompanionEngine
@@ -30,6 +31,7 @@ import com.example.saddlemate.domain.HazardMarker
 import com.example.saddlemate.domain.HazardRadarEngine
 import com.example.saddlemate.domain.HazardType
 import com.example.saddlemate.domain.Horse
+import com.example.saddlemate.domain.PinClassifier
 import com.example.saddlemate.domain.RadarAlert
 import com.example.saddlemate.domain.RideAnalysis
 import com.example.saddlemate.domain.RelativeSide
@@ -57,6 +59,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,6 +134,7 @@ data class CockpitState(
     val recoveryHr2MinBpm: Int = 0,
     /** Conversational AI Riding Companion state (Premium module `:ai-companion`). */
     val companionTurns: List<CompanionTurn> = emptyList(),
+    val companionPendingAction: CompanionAction? = null,
     val companionListening: Boolean = false,
     val companionThinking: Boolean = false,
 )
@@ -603,7 +607,9 @@ class RideViewModel @Inject constructor(
 
     /**
      * Conversational AI Riding Companion (`:ai-companion` Premium module).
-     * Uses Gemini 2.5 Flash with full horse + live ride context and falls back to [VoiceQaRouter] offline.
+     * Uses Gemini 3.8 Flash with full horse + live ride context, detects spoken app-control actions
+     * (set pin/warning, hide route, delete last/named ride, pause/resume, navi, feedback), and holds
+     * any action in `companionPendingAction` until the rider confirms by touch.
      */
     fun askAiCompanion(rawQuestion: String) {
         if (!companionEntitlement.isUnlocked) return
@@ -613,26 +619,134 @@ class RideViewModel @Inject constructor(
         val riderTurn = CompanionTurn(fromRider = true, text = cleanQuestion)
         _state.value = _state.value.copy(
             companionTurns = _state.value.companionTurns + riderTurn,
+            companionPendingAction = null,
             companionThinking = true,
             companionListening = false,
         )
 
         viewModelScope.launch {
             val st = _state.value
-            val ctx = buildCompanionContext(st)
+            val recentRides = runCatching { repository.observeRides().first() }.getOrDefault(emptyList())
+                .filterNot { it.id == repository.voicePinRideId }
+            val ctx = buildCompanionContext(st, recentRides)
             val offlineHint = offlineQaAnswer(cleanQuestion)
-            val reply = aiCompanion.ask(
+            val reply = aiCompanion.askWithActions(
                 riderMessage = cleanQuestion,
                 context = ctx,
                 offlineFallbackAnswer = offlineHint,
             )
+            // Enrich destructive delete actions with the real matched ride name/date before asking for touch confirmation
+            val resolvedAction = resolveProposedAction(reply.proposedAction, recentRides)
             _state.value = _state.value.copy(
-                companionTurns = _state.value.companionTurns + reply,
+                companionTurns = _state.value.companionTurns + reply.turn,
+                companionPendingAction = resolvedAction,
                 companionThinking = false,
-                lastQaAnswer = reply.text,
+                lastQaAnswer = reply.turn.text,
             )
-            speakMark(reply.text)
+            speakMark(reply.turn.text)
         }
+    }
+
+    /** Executes a previously proposed AI action after the rider explicitly tapped Confirm. */
+    fun confirmAiAction(action: CompanionAction) {
+        _state.value = _state.value.copy(companionPendingAction = null)
+        viewModelScope.launch {
+            val confirmationText: String = when (action) {
+                is CompanionAction.AddPin -> {
+                    val pos = _state.value.trail.lastOrNull() ?: _state.value.ownPosition
+                    if (pos == null) {
+                        "Noch kein GPS-Standort verfügbar – bitte kurz warten und Pin erneut setzen."
+                    } else {
+                        val iconType = PinClassifier.classify(action.label)
+                        repository.addVoicePin(
+                            RideEventEntity(
+                                rideId = "",
+                                lat = pos.lat,
+                                lon = pos.lon,
+                                timeMillis = System.currentTimeMillis(),
+                                type = iconType.name,
+                                label = action.label,
+                                note = "",
+                                source = "MANUAL",
+                            ),
+                        )
+                        "Pin „${action.label}“ wurde an deiner Position gespeichert."
+                    }
+                }
+                is CompanionAction.HideRoute -> {
+                    if (_state.value.running) {
+                        "Während ein Ritt läuft, bleibt die Strecke aktiv."
+                    } else {
+                        hideRouteOverlay()
+                        "Route wurde von der Karte ausgeblendet."
+                    }
+                }
+                is CompanionAction.DeleteLastRide -> {
+                    val rides = runCatching { repository.observeRides().first() }.getOrDefault(emptyList())
+                        .filterNot { it.id == repository.voicePinRideId }
+                    val latest = rides.firstOrNull()
+                    if (latest == null) {
+                        "Es ist kein gespeicherter Ritt zum Löschen vorhanden."
+                    } else {
+                        repository.deleteRide(latest.id)
+                        val name = formatRideLabel(latest)
+                        "Letzter Ritt „$name“ wurde gelöscht."
+                    }
+                }
+                is CompanionAction.DeleteRideByName -> {
+                    val rides = runCatching { repository.observeRides().first() }.getOrDefault(emptyList())
+                        .filterNot { it.id == repository.voicePinRideId }
+                    val match = action.matchedRideId?.let { id -> rides.firstOrNull { it.id == id } }
+                        ?: findMatchingRide(rides, action.query)
+                    if (match == null) {
+                        "Ich habe keinen gespeicherten Ritt passend zu „${action.query}“ gefunden."
+                    } else {
+                        repository.deleteRide(match.id)
+                        "Ritt „${formatRideLabel(match)}“ wurde gelöscht."
+                    }
+                }
+                is CompanionAction.SetRidePaused -> {
+                    if (!_state.value.running) {
+                        "Aktuell läuft kein Ritt."
+                    } else if (action.pause) {
+                        pauseRide()
+                        "Ritt-Messung pausiert."
+                    } else {
+                        resumeRide()
+                        "Ritt-Messung läuft wieder."
+                    }
+                }
+                is CompanionAction.SetNavigation -> {
+                    if (action.start) {
+                        if (_state.value.shownRideId == null) {
+                            "Es ist gerade keine Route auf der Karte ausgewählt."
+                        } else {
+                            startNavigation()
+                            "Navigation gestartet."
+                        }
+                    } else {
+                        stopNavigation()
+                        "Navigation beendet."
+                    }
+                }
+                is CompanionAction.SaveFeedbackWish -> {
+                    repository.addFeedbackNote(action.text)
+                    "Feedback „${action.text}“ wurde in der Datenbank gespeichert."
+                }
+            }
+            _state.value = _state.value.copy(
+                companionTurns = _state.value.companionTurns + CompanionTurn(fromRider = false, text = confirmationText),
+                bannerMessage = confirmationText,
+            )
+            speakMark(confirmationText)
+        }
+    }
+
+    fun dismissAiAction() {
+        _state.value = _state.value.copy(
+            companionPendingAction = null,
+            companionTurns = _state.value.companionTurns + CompanionTurn(fromRider = false, text = "Alles klar, abgebrochen."),
+        )
     }
 
     fun setCompanionListening(listening: Boolean) {
@@ -641,7 +755,45 @@ class RideViewModel @Inject constructor(
 
     fun resetAiCompanionChat() {
         aiCompanion.resetConversation()
-        _state.value = _state.value.copy(companionTurns = emptyList())
+        _state.value = _state.value.copy(companionTurns = emptyList(), companionPendingAction = null)
+    }
+
+    private fun resolveProposedAction(
+        action: CompanionAction?,
+        rides: List<com.example.saddlemate.data.local.RideEntity>,
+    ): CompanionAction? = when (action) {
+        is CompanionAction.DeleteLastRide -> {
+            val latest = rides.firstOrNull()
+            if (latest != null) action.copy(previewName = formatRideLabel(latest)) else action
+        }
+        is CompanionAction.DeleteRideByName -> {
+            val match = findMatchingRide(rides, action.query)
+            if (match != null) {
+                action.copy(matchedRideId = match.id, matchedLabel = formatRideLabel(match))
+            } else {
+                action
+            }
+        }
+        else -> action
+    }
+
+    private fun findMatchingRide(
+        rides: List<com.example.saddlemate.data.local.RideEntity>,
+        query: String,
+    ): com.example.saddlemate.data.local.RideEntity? {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return null
+        return rides.firstOrNull { r ->
+            r.name.lowercase().contains(q) ||
+                r.note.lowercase().contains(q) ||
+                formatRideLabel(r).lowercase().contains(q)
+        }
+    }
+
+    private fun formatRideLabel(r: com.example.saddlemate.data.local.RideEntity): String {
+        val fmt = java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY)
+        val km = "%.1f km".format(r.distanceMeters / 1000.0)
+        return if (r.name.isNotBlank()) "${r.name} ($km)" else "${fmt.format(java.util.Date(r.startedAtMillis))} ($km)"
     }
 
     private fun offlineQaAnswer(question: String): String? {
@@ -664,7 +816,10 @@ class RideViewModel @Inject constructor(
         return VoiceQaRouter.answer(question, ctx)
     }
 
-    private fun buildCompanionContext(st: CockpitState): RideCompanionContext {
+    private fun buildCompanionContext(
+        st: CockpitState,
+        recentRides: List<com.example.saddlemate.data.local.RideEntity>,
+    ): RideCompanionContext {
         val route = if (st.shownTrack.size >= 2) st.shownTrack else repository.route(st.selectedRouteId)
         val pos = st.ownPosition ?: st.trail.lastOrNull()
         val remM = pos?.let { NavigationGuidance.status(route, it)?.remainingM }
@@ -698,6 +853,7 @@ class RideViewModel @Inject constructor(
             nextHazardLabel = nextHazard?.hazard?.label,
             nextHazardDistanceM = nextHazard?.distanceMeters?.toInt(),
             activeRouteName = st.shownRouteName,
+            recentRideNames = recentRides.take(5).map(::formatRideLabel),
         )
     }
 

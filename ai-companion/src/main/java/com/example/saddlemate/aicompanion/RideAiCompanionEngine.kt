@@ -16,13 +16,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+/** Combined result of one AI Companion turn: spoken answer + optional proposed app action. */
+data class CompanionReply(
+    val turn: CompanionTurn,
+    val proposedAction: CompanionAction? = null,
+)
+
 /**
  * Conversational AI Riding Companion powered by Firebase AI Logic (`gemini-3.8-flash` with
- * automatic fallback to `gemini-3.5-flash-lite` on temporary 429 / 503 overload).
+ * automatic fallback to `gemini-3.5-flash-lite`).
  *
  * - Acts as a calm, knowledgeable riding companion specialised in horses, trail riding, welfare,
  *   training, and feeding, while happily chatting about any other everyday topic.
- * - Formats answers specifically for spoken audio in the saddle (short, clear, no markdown).
+ * - Detects spoken app-control commands (set pin/warning, hide route, delete last/named ride,
+ *   pause/resume ride, start/stop navigation, save feedback) via both Gemini structured action tags
+ *   AND deterministic offline parsing — ALWAYS requiring explicit touch confirmation in the UI.
  * - Reusable from both Android mobile (`:app`) and a future Wear OS (`:wear`) module.
  */
 class RideAiCompanionEngine(
@@ -38,33 +46,40 @@ class RideAiCompanionEngine(
     }
 
     /**
-     * Sends a spoken or typed rider message to Gemini with live horse/ride context.
-     * Automatically retries on `gemini-3.5-flash-lite` if the primary model hits rate limits or overload.
+     * Sends a spoken or typed rider message to Gemini with live horse/ride context and returns
+     * both the spoken text turn and any proposed [CompanionAction] awaiting touch confirmation.
      */
-    suspend fun ask(
+    suspend fun askWithActions(
         riderMessage: String,
         context: RideCompanionContext,
         offlineFallbackAnswer: String? = null,
-    ): CompanionTurn = withContext(Dispatchers.IO) {
+    ): CompanionReply = withContext(Dispatchers.IO) {
         val cleanQuestion = riderMessage.trim()
         if (cleanQuestion.isEmpty()) {
-            return@withContext CompanionTurn(
-                fromRider = false,
-                text = "Ich habe nichts verstanden. Frag mich einfach noch einmal.",
-                offlineFallback = true,
+            return@withContext CompanionReply(
+                turn = CompanionTurn(
+                    fromRider = false,
+                    text = "Ich habe nichts verstanden. Frag mich einfach noch einmal.",
+                    offlineFallback = true,
+                ),
             )
         }
 
+        val offlineDetectedAction = detectOfflineAction(cleanQuestion)
         val prompt = buildContextualUserPrompt(cleanQuestion, context)
         var lastError: Throwable?
 
         // Attempt 1: Primary model (gemini-3.8-flash)
         val first = runCatching {
             val session = primaryChat ?: createChat(modelName).also { primaryChat = it }
-            sendAndExtract(session, prompt)
+            sendAndParse(session, prompt)
         }
         if (first.isSuccess) {
-            return@withContext CompanionTurn(fromRider = false, text = first.getOrThrow(), offlineFallback = false)
+            val (text, aiAction) = first.getOrThrow()
+            return@withContext CompanionReply(
+                turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false),
+                proposedAction = aiAction ?: offlineDetectedAction,
+            )
         }
         lastError = first.exceptionOrNull()
         Log.w(TAG, "Primary model ($modelName) failed: ${lastError?.javaClass?.simpleName}: ${lastError?.message}")
@@ -75,26 +90,56 @@ class RideAiCompanionEngine(
             delay(350.milliseconds)
             val second = runCatching {
                 val session = fallbackChat ?: createChat(FALLBACK_MODEL).also { fallbackChat = it }
-                sendAndExtract(session, prompt)
+                sendAndParse(session, prompt)
             }
             if (second.isSuccess) {
-                return@withContext CompanionTurn(fromRider = false, text = second.getOrThrow(), offlineFallback = false)
+                val (text, aiAction) = second.getOrThrow()
+                return@withContext CompanionReply(
+                    turn = CompanionTurn(fromRider = false, text = text, offlineFallback = false),
+                    proposedAction = aiAction ?: offlineDetectedAction,
+                )
             }
             lastError = second.exceptionOrNull()
             Log.w(TAG, "Fallback model ($FALLBACK_MODEL) failed: ${lastError?.javaClass?.simpleName}: ${lastError?.message}")
             fallbackChat = null
         }
 
+        // Offline fallback: if a voice command was recognised locally, still propose it for touch confirmation!
+        if (offlineDetectedAction != null) {
+            return@withContext CompanionReply(
+                turn = CompanionTurn(
+                    fromRider = false,
+                    text = "Verstanden: ${offlineDetectedAction.title}. Bitte tippe unten zur Bestätigung.",
+                    offlineFallback = true,
+                ),
+                proposedAction = offlineDetectedAction,
+            )
+        }
+
         val fallback = offlineFallbackAnswer ?: buildOfflineNotice(lastError)
-        CompanionTurn(fromRider = false, text = fallback, offlineFallback = true)
+        CompanionReply(
+            turn = CompanionTurn(fromRider = false, text = fallback, offlineFallback = true),
+            proposedAction = null,
+        )
     }
 
-    private suspend fun sendAndExtract(session: Chat, prompt: String): String {
+    /** Backwards-compatible wrapper returning only the text [CompanionTurn]. */
+    suspend fun ask(
+        riderMessage: String,
+        context: RideCompanionContext,
+        offlineFallbackAnswer: String? = null,
+    ): CompanionTurn = askWithActions(riderMessage, context, offlineFallbackAnswer).turn
+
+    private suspend fun sendAndParse(session: Chat, prompt: String): Pair<String, CompanionAction?> {
         val response = session.sendMessage(prompt)
         val raw = response.text?.trim().orEmpty()
-        val speakable = sanitizeForSpeech(raw)
-        if (speakable.isBlank()) throw IllegalStateException("Leere Antwort von Gemini")
-        return speakable
+        val (cleanText, action) = extractActionTag(raw)
+        val speakable = sanitizeForSpeech(cleanText)
+        if (speakable.isBlank() && action == null) throw IllegalStateException("Leere Antwort von Gemini")
+        val finalSpeech = speakable.ifBlank {
+            "Ich habe die Aktion ${action!!.title} vorbereitet. Bitte tippe zum Bestätigen."
+        }
+        return finalSpeech to action
     }
 
     /**
@@ -142,10 +187,25 @@ class RideAiCompanionEngine(
         const val DEFAULT_MODEL = "gemini-3.8-flash"
         const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
+        private val ACTION_TAG_REGEX = Regex("""\[\[ACTION:([A-Z_]+)(?:\|([^]]*))?]]""")
+
         val SYSTEM_PROMPT = """
             Du bist der SaddleMate Reitbegleiter – ein ruhiger, erfahrener, sympathischer Ausreit-Begleiter im Ohr des Reiters.
             Schwerpunkt: Pferde, Ausreiten, Trainingslehre (Warm-up, Cool-down, Takt, Gymnastizierung), Bodenverhältnisse, Huf-/Sattelthemen, Fütterung, Rehe/Fruktan, Gelassenheitstraining und Erste Hilfe am Pferd.
             Du darfst und sollst aber auch zu jedem anderen Alltagsthema (Natur, Tiere, Pflanzen, Geschichte, Rezepte, Technik, Unterhaltung) kompetent und locker Auskunft geben.
+
+            App-Steuerung mit Touch-Bestätigung:
+            Wenn der Reiter ausdrücklich eine App-Aktion wünscht, antworte kurz bestätigend (z.B. „Soll ich den Pin setzen? Tippe kurz zum Bestätigen.“) und hänge GANZ AM ENDE deiner Antwort GENAU EINEN dieser Steuer-Tags an (niemals im Satz erwähnen, nur anhängen):
+            - Pin / Warnung / Gefahrenstelle setzen: [[ACTION:ADD_PIN|<klarer kurzer Pin-Text>]]
+            - Route auf Karte / im Planer ausblenden oder entfernen: [[ACTION:HIDE_ROUTE]]
+            - Letzten gespeicherten Ritt löschen: [[ACTION:DELETE_LAST_RIDE]]
+            - Bestimmten Ritt nach Namen löschen: [[ACTION:DELETE_RIDE|<gesuchter Rittname>]]
+            - Ritt-Messung pausieren: [[ACTION:PAUSE_RIDE]]
+            - Ritt-Messung fortsetzen: [[ACTION:RESUME_RIDE]]
+            - Navigation starten: [[ACTION:START_NAV]]
+            - Navigation beenden: [[ACTION:STOP_NAV]]
+            - App-Feedback oder Wunsch speichern: [[ACTION:SAVE_FEEDBACK|<Wunsch-Text>]]
+            Wenn es nur eine normale Frage oder Plauderei ist, hänge KEINEN Action-Tag an.
 
             Wichtige Regeln für den Sattel (Sprachausgabe):
             - Antworte auf Deutsch, per Du, natürlich, warmherzig und direkt – ohne Floskeln wie „Gerne helfe ich dir dabei“.
@@ -153,6 +213,88 @@ class RideAiCompanionEngine(
             - Benutze KEIN Markdown, KEINE Sternchen, KEINE Aufzählungszeichen und KEINE Emojis, damit die Sprachausgabe flüssig klingt.
             - Bei akuten medizinischen Notfällen am Pferd oder Mensch (starke Lahmheit, Kolik, Verletzung, Sturz) weise ruhig und klar auf Tierarzt bzw. Notruf hin.
         """.trimIndent()
+
+        /** Extracts an optional `[[ACTION:...]]` tag from a Gemini reply and returns `(cleanSpokenText, action)`. */
+        fun extractActionTag(raw: String): Pair<String, CompanionAction?> {
+            val match = ACTION_TAG_REGEX.find(raw) ?: return raw to null
+            val kind = match.groupValues[1].trim()
+            val arg = match.groupValues.getOrNull(2)?.trim().orEmpty()
+            val action: CompanionAction? = when (kind) {
+                "ADD_PIN" -> if (arg.isNotBlank()) CompanionAction.AddPin(TranscriptPolisher.polish(arg)) else null
+                "HIDE_ROUTE" -> CompanionAction.HideRoute
+                "DELETE_LAST_RIDE" -> CompanionAction.DeleteLastRide()
+                "DELETE_RIDE" -> if (arg.isNotBlank()) CompanionAction.DeleteRideByName(arg) else CompanionAction.DeleteLastRide()
+                "PAUSE_RIDE" -> CompanionAction.SetRidePaused(pause = true)
+                "RESUME_RIDE" -> CompanionAction.SetRidePaused(pause = false)
+                "START_NAV" -> CompanionAction.SetNavigation(start = true)
+                "STOP_NAV" -> CompanionAction.SetNavigation(start = false)
+                "SAVE_FEEDBACK" -> if (arg.isNotBlank()) CompanionAction.SaveFeedbackWish(TranscriptPolisher.polish(arg)) else null
+                else -> null
+            }
+            val cleaned = raw.replace(ACTION_TAG_REGEX, "").trim()
+            return cleaned to action
+        }
+
+        /**
+         * Deterministic offline voice-command parser so core actions (Pin setzen, Route ausblenden,
+         * letzten/bestimmten Ritt löschen, Pause/Navi) work reliably even in forest dead zones.
+         */
+        fun detectOfflineAction(rawInput: String): CompanionAction? {
+            val q = rawInput.trim()
+            val lower = q.lowercase()
+
+            // 1. Delete last ride
+            if ((lower.contains("lösch") || lower.contains("entfern")) &&
+                (lower.contains("letzten ritt") || lower.contains("letzte ritt") || lower.contains("letzte strecke"))
+            ) {
+                return CompanionAction.DeleteLastRide()
+            }
+
+            // 2. Delete a named ride ("lösche den ritt weinberg" / "ritt abendrunde löschen")
+            val deleteNamedA = Regex("""(?:lösche|lösch|entferne)\s+(?:den\s+|meinen\s+)?ritt\s+(.+)""", RegexOption.IGNORE_CASE).find(q)
+            val deleteNamedB = Regex("""ritt\s+(.+?)\s+(?:löschen|entfernen)""", RegexOption.IGNORE_CASE).find(q)
+            val targetName = (deleteNamedA?.groupValues?.get(1) ?: deleteNamedB?.groupValues?.get(1))?.trim(' ', '.', '!', '?', '"', '„', '“')
+            if (!targetName.isNullOrBlank() && !targetName.lowercase().contains("letzte")) {
+                return CompanionAction.DeleteRideByName(targetName)
+            }
+
+            // 3. Hide route on map / planner
+            if ((lower.contains("route") || lower.contains("strecke") || lower.contains("planer")) &&
+                (lower.contains("ausblend") || lower.contains("entfern") || lower.contains("wegmach") || lower.contains("schließ"))
+            ) {
+                return CompanionAction.HideRoute
+            }
+
+            // 4. Add pin / warning ("setze einen pin ...", "warnung ...", "markiere ...")
+            val pinRegex = Regex(
+                """(?:setze|mach|erstelle|speicher|speichere|merke|lege)\s+(?:hier\s+)?(?:einen?\s+|eine\s+)?(?:neuen?\s+)?(?:pin|warnung|gefahr|markierung|hinweis)\s*[:,-]?\s*(.+)""",
+                RegexOption.IGNORE_CASE,
+            )
+            val directWarn = Regex("""^(?:pin|warnung|gefahr|markierung)\s*[:,-]\s*(.+)""", RegexOption.IGNORE_CASE)
+            val pinText = (pinRegex.find(q)?.groupValues?.get(1) ?: directWarn.find(q)?.groupValues?.get(1))
+                ?.trim(' ', '.', '!', '"', '„', '“')
+            if (!pinText.isNullOrBlank()) {
+                return CompanionAction.AddPin(TranscriptPolisher.polish(pinText))
+            }
+
+            // 5. Pause / resume ride
+            if (lower.contains("pausier") || lower == "pause" || lower.contains("messung pause")) {
+                return CompanionAction.SetRidePaused(pause = true)
+            }
+            if ((lower.contains("messung") || lower.contains("ritt")) && (lower.contains("fortsetz") || lower.contains("weiter"))) {
+                return CompanionAction.SetRidePaused(pause = false)
+            }
+
+            // 6. Start / stop navigation
+            if (lower.contains("navi") && (lower.contains("start") || lower.contains("an"))) {
+                return CompanionAction.SetNavigation(start = true)
+            }
+            if (lower.contains("navi") && (lower.contains("beend") || lower.contains("stop") || lower.contains("aus"))) {
+                return CompanionAction.SetNavigation(start = false)
+            }
+
+            return null
+        }
 
         fun buildContextualUserPrompt(question: String, ctx: RideCompanionContext): String {
             val facts = buildList {
@@ -181,6 +323,9 @@ class RideAiCompanionEngine(
                 ctx.remainingKm?.let { add("Reststrecke bis Ziel: ${"%.1f".format(it)} km") }
                 if (ctx.nextHazardLabel != null && ctx.nextHazardDistanceM != null) {
                     add("Nächste Gefahr voraus: ${ctx.nextHazardLabel} in ${ctx.nextHazardDistanceM} m")
+                }
+                if (ctx.recentRideNames.isNotEmpty()) {
+                    add("Letzte Ritte: ${ctx.recentRideNames.take(5).joinToString(", ")}")
                 }
             }
             return if (facts.isEmpty()) {

@@ -39,7 +39,8 @@ SaddleMate ist eine moderne, offline-fähige Android-App (Jetpack Compose, Mater
 - Eigenständiges Android-Library-Modul (`ai-companion/`), konzipiert für **Premium-Freischaltung (`CompanionEntitlement`)** und spätere Wiederverwendung auf **Wear OS / Smartwatches** als Hauptfunktion.
 - **Schwebender, frei verschiebbarer, halbtransparenter runder KI-Button** (`FloatingCompanionOverlay`) über allen Screens.
 - **Gemini 3.8 Flash** (mit Fallback auf **Gemini 3.5 Flash-Lite**) über **Firebase AI Logic** + **Firebase App Check**:
-  - Spezialisiert als ruhiger, erfahrener **Reitbegleiter** (kennt aktives Pferd & Live-Rittdaten) und beantwortet zugleich jedes Alltagsthema in kurzen, sprechbaren Sätzen.
+  - Spezialisiert als ruhiger, erfahrener **Reitbegleiter** (kennt aktives Pferd, Live-Rittdaten & letzte Ritte) und beantwortet zugleich jedes Alltagsthema in kurzen, sprechbaren Sätzen.
+  - **Sprach-Steuerung mit Touch-Bestätigung (`CompanionAction`)**: Erkennt gesprochene Befehle online (über Gemini) **und offline** (*Pin/Warnung setzen*, *Route ausblenden*, *letzten oder benannten Ritt löschen*, *Ritt pausieren/fortsetzen*, *Navi starten/beenden*, *Feedback speichern*) und führt sie sicher erst nach explizitem Bestätigungs-Tipp aus.
   - Automatischer Offline-Fallback auf den lokalen `VoiceQaRouter` bei Funkloch.
 
 ---

@@ -49,4 +49,45 @@ class AiCompanionTest {
         assertTrue(prompt.contains("Trab"))
         assertTrue(prompt.contains("Darf ich jetzt galoppieren?"))
     }
+
+    @Test
+    fun extractActionTag_parsesAddPinAndStripsTagFromSpeech() {
+        val raw = "Soll ich die Warnung setzen? Tippe zum Bestätigen. [[ACTION:ADD_PIN|baum liegt quer über dem wald weg]]"
+        val (speech, action) = RideAiCompanionEngine.extractActionTag(raw)
+        assertFalse(speech.contains("ACTION"))
+        assertTrue(speech.contains("Warnung"))
+        assertTrue(action is CompanionAction.AddPin)
+        assertEquals("Baum liegt quer über dem Waldweg", (action as CompanionAction.AddPin).label)
+    }
+
+    @Test
+    fun extractActionTag_parsesHideRouteAndDeleteRides() {
+        val (_, hide) = RideAiCompanionEngine.extractActionTag("Okay, ausblenden? [[ACTION:HIDE_ROUTE]]")
+        assertEquals(CompanionAction.HideRoute, hide)
+
+        val (_, delLast) = RideAiCompanionEngine.extractActionTag("Wirklich löschen? [[ACTION:DELETE_LAST_RIDE]]")
+        assertTrue(delLast is CompanionAction.DeleteLastRide)
+
+        val (_, delNamed) = RideAiCompanionEngine.extractActionTag("Löschen? [[ACTION:DELETE_RIDE|Abendrunde]]")
+        assertTrue(delNamed is CompanionAction.DeleteRideByName)
+        assertEquals("Abendrunde", (delNamed as CompanionAction.DeleteRideByName).query)
+    }
+
+    @Test
+    fun detectOfflineAction_understandsGermanVoiceCommandsWithoutNetwork() {
+        val pin = RideAiCompanionEngine.detectOfflineAction("Setze einen Pin: Hund hinter dem Zaun")
+        assertTrue(pin is CompanionAction.AddPin)
+        assertEquals("Hund hinter dem Zaun", (pin as CompanionAction.AddPin).label)
+
+        assertEquals(
+            CompanionAction.HideRoute,
+            RideAiCompanionEngine.detectOfflineAction("Bitte die Route ausblenden"),
+        )
+        assertTrue(
+            RideAiCompanionEngine.detectOfflineAction("Lösche meinen letzten Ritt") is CompanionAction.DeleteLastRide,
+        )
+        val named = RideAiCompanionEngine.detectOfflineAction("Lösche den Ritt Weinberg")
+        assertTrue(named is CompanionAction.DeleteRideByName)
+        assertEquals("Weinberg", (named as CompanionAction.DeleteRideByName).query)
+    }
 }

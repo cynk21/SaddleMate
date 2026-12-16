@@ -26,12 +26,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,16 +70,20 @@ import kotlin.math.roundToInt
  *
  * - Always reachable from every screen (Karte, Planer, Ritt, Ritte, Pferd, Feedback).
  * - Can be dragged smoothly to any comfortable position on screen (clamped within screen bounds).
- * - Tap opens the conversational voice & text companion overlay (or Premium unlock card when locked).
+ * - Tap opens the conversational voice & text companion overlay with touch-confirmation cards
+ *   for voice-triggered app actions (add pin/warning, hide route, delete ride, pause/navi).
  */
 @Composable
 fun FloatingCompanionOverlay(
     entitlement: CompanionEntitlement,
     turns: List<CompanionTurn>,
+    pendingAction: CompanionAction? = null,
     listening: Boolean,
     thinking: Boolean,
     onStartVoiceInput: () -> Unit,
     onSendText: (String) -> Unit,
+    onConfirmAction: (CompanionAction) -> Unit = {},
+    onDismissAction: () -> Unit = {},
     onResetChat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -100,7 +108,7 @@ fun FloatingCompanionOverlay(
         val pulseTransition = rememberInfiniteTransition(label = "companionPulse")
         val pulseScale by pulseTransition.animateFloat(
             initialValue = 1f,
-            targetValue = if (listening || thinking) 1.09f else 1f,
+            targetValue = if (listening || thinking || pendingAction != null) 1.09f else 1f,
             animationSpec = infiniteRepeatable(
                 animation = tween(650),
                 repeatMode = RepeatMode.Reverse,
@@ -109,6 +117,7 @@ fun FloatingCompanionOverlay(
         )
 
         val containerColor = when {
+            pendingAction != null -> MaterialTheme.colorScheme.tertiary
             listening -> MaterialTheme.colorScheme.tertiary
             thinking -> MaterialTheme.colorScheme.secondary
             else -> MaterialTheme.colorScheme.primary
@@ -146,6 +155,11 @@ fun FloatingCompanionOverlay(
                         contentDescription = "Reitbegleiter hört zu",
                         modifier = Modifier.size(28.dp),
                     )
+                    pendingAction != null -> Icon(
+                        Icons.Filled.TouchApp,
+                        contentDescription = "Aktion bestätigen",
+                        modifier = Modifier.size(28.dp),
+                    )
                     else -> Icon(
                         if (entitlement.isUnlocked) Icons.Filled.AutoAwesome else Icons.Filled.Lock,
                         contentDescription = "KI-Reitbegleiter öffnen",
@@ -160,11 +174,14 @@ fun FloatingCompanionOverlay(
         CompanionConversationDialog(
             entitlement = entitlement,
             turns = turns,
+            pendingAction = pendingAction,
             listening = listening,
             thinking = thinking,
             onDismiss = { sheetOpen = false },
             onStartVoiceInput = onStartVoiceInput,
             onSendText = onSendText,
+            onConfirmAction = onConfirmAction,
+            onDismissAction = onDismissAction,
             onResetChat = onResetChat,
         )
     }
@@ -174,11 +191,14 @@ fun FloatingCompanionOverlay(
 private fun CompanionConversationDialog(
     entitlement: CompanionEntitlement,
     turns: List<CompanionTurn>,
+    pendingAction: CompanionAction?,
     listening: Boolean,
     thinking: Boolean,
     onDismiss: () -> Unit,
     onStartVoiceInput: () -> Unit,
     onSendText: (String) -> Unit,
+    onConfirmAction: (CompanionAction) -> Unit,
+    onDismissAction: () -> Unit,
     onResetChat: () -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
@@ -197,7 +217,7 @@ private fun CompanionConversationDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(min = 320.dp, max = 560.dp),
+                .heightIn(min = 320.dp, max = 600.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             tonalElevation = 6.dp,
@@ -263,7 +283,7 @@ private fun CompanionConversationDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "Der persönliche KI-Reitbegleiter im Ohr (Pferdewissen, Trainings-Tipps & freie Unterhaltung auf Handy und Smartwatch) ist Teil der Premium-Variante.",
+                                "Der persönliche KI-Reitbegleiter im Ohr (Pferdewissen, Sprachsteuerung & freie Unterhaltung auf Handy und Smartwatch) ist Teil der Premium-Variante.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             OutlinedButton(onClick = onDismiss) { Text("Verstanden") }
@@ -282,12 +302,12 @@ private fun CompanionConversationDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "Sprich einfach los oder tippe eine Frage!",
+                                    "Sprich einfach los – Fragen & Sprach-Aktionen!",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "Ich kenne dein Pferd und deinen aktuellen Ritt – frag mich nach Warm-up, Boden, Fütterung, Übungen im Gelände oder einfach irgendeinem Thema unterwegs.",
+                                    "Z.B. „Setze einen Pin: Baum liegt quer“, „Route ausblenden“, „Letzten Ritt löschen“, „Ritt pausieren“ oder jede Frage rund ums Pferd & Alltag. Aktionen werden erst nach deinem Tipp ausgeführt.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -324,6 +344,15 @@ private fun CompanionConversationDialog(
                         }
                     }
 
+                    // Touch-confirmation card for any proposed AI app action
+                    pendingAction?.let { action ->
+                        ActionConfirmationCard(
+                            action = action,
+                            onConfirm = { onConfirmAction(action) },
+                            onDismiss = onDismissAction,
+                        )
+                    }
+
                     // Big voice CTA for in-saddle / watch-first usage
                     Button(
                         onClick = onStartVoiceInput,
@@ -353,7 +382,7 @@ private fun CompanionConversationDialog(
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { draft = it },
-                            placeholder = { Text("Oder Frage eintippen…") },
+                            placeholder = { Text("Oder Befehl / Frage eintippen…") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
@@ -371,6 +400,86 @@ private fun CompanionConversationDialog(
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionConfirmationCard(
+    action: CompanionAction,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val container = if (action.isDestructive) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.tertiaryContainer
+    }
+    val onContainer = if (action.isDestructive) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = container,
+        border = BorderStroke(1.dp, onContainer.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (action.isDestructive) Icons.Filled.DeleteForever else Icons.Filled.TouchApp,
+                    contentDescription = null,
+                    tint = onContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = action.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = onContainer,
+                )
+            }
+            Text(
+                text = action.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = onContainer,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = if (action.isDestructive) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" ${action.confirmLabel}")
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Abbrechen")
                 }
             }
         }
