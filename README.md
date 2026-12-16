@@ -7,14 +7,18 @@ SaddleMate ist eine moderne, offline-fähige Android-App (Jetpack Compose, Mater
 ## Funktionsumfang
 
 ### 1. Karte (`MapScreen`)
-- **OpenStreetMap / MapLibre** mit zuschaltbarem **Bodenbelag-Layer** in 4 Kategorien (**Asphalt**, **Schotter**, **Feld/Wald**, **Sand**) inklusive kompakter, einzeiliger Legende oben.
+- **OpenStreetMap / MapLibre** mit zuschaltbarem **Bodenbelag-Layer** in 4 Kategorien (**Asphalt**, **Schotter**, **Feld/Wald**, **Sand**) inklusive kompakter, einzeiliger Legende oben und überlappungsfreiem Nord-Kompass unter dem Lautsprecher-Button.
+- **Dynamische regionale Reit- & Wanderwege**: Zeichnet nur die im 30-km-Umkreis geladenen Wege (OSM Overpass / Heimat-Stall-Offline-Paket) statt fester Regional-Routen; beim App-Start erscheint bei Bedarf genau einmal der Bestätigungs-Dialog zum Laden/Aktualisieren.
 - **Gefahren- & Pin-Markierungen** (Hund, Tor, Wasserstelle, Galoppstrecke, tiefer Boden, Sprach-Pins u. v. m.) – antippen liest vor, lang drücken bearbeitet/löscht (lokal & in Firestore).
 - **Kompaktes unteres Action-Dock**: Ritt starten / Pause / Ende, manuell startbare Sprach-Navigation (*wartet auf ≥ 30 m echte GPS-Bewegung*), Route entfernen und Zentrieren.
 - **Aufräum-Automatik**: Beim Tab-Wechsel werden alte Routen-Vorschauen automatisch von der Karte entfernt (solange kein Ritt oder Navi läuft).
 
-### 2. Routenplaner & Stallwechsel (`PlannerScreen`)
+### 2. Routenplaner, Heimat-Stall & dynamische Regionen (`PlannerScreen`, `NearbyTrailLoader`, `RegionCacheStore`)
+- **Heimat-Stall & Einmal-Startabfrage**: Nach GPS-Freigabe erkennt SaddleMate, ob du am **Heimat-Stall** (≤ 20 km) oder **unterwegs** bist:
+  - Am **Heimat-Stall**: Einmalig geladene Reit-/Wanderwege (OSM Overpass + 30-km-Umkreis) und Community-Pins/-Routen bleiben **offline gespeichert**. Ein Update-Dialog erscheint beim Start **nur dann**, wenn andere Reiter tatsächlich neue Daten gespeichert haben – und nur nach deiner Bestätigung.
+  - **Unterwegs / Urlaub**: Du wirst einmalig gefragt, ob die fremde Umgebung **nur temporär** geladen oder **auch offline** gespeichert werden soll. Bist du wieder zuhause am Heimat-Stall, werden fremde/temporäre Regionen automatisch wieder gelöscht (**deine eigenen gespeicherten Ritte bleiben dabei immer unangetastet!**).
 - **Echte Wald- & Feldwege (OSRM Foot / OpenStreetMap)**: Generiert pferdegerechte Rundkurse (u. a. Rehe-Schonung & Jungpferde) um den aktuellen Standort oder Heimat-Stall (`TrailSnapRouter`) – mit stabilem Start-Raster ohne UI-Springen.
-- **30-km-Umkreisfilter** für Offline-Wanderwege (`RouteCatalog`) und geteilte Community-Routen (`communityRoutes`), jeweils mit **Vektor-Strecken-Miniaturansicht** (`RouteTrackThumbnail`) und Weg-Kategorisierung.
+- **30-km-Umkreisfilter** für dynamische Reit-/Wanderwege und geteilte Community-Routen (`communityRoutes`), jeweils mit **Vektor-Strecken-Miniaturansicht** (`RouteTrackThumbnail`).
 
 ### 3. Ritt-Cockpit (`CockpitScreen`)
 - **Vorbereiten (Pause) & Messen**: Ritt im Stand vorbereiten, GPS-Messung erst beim tatsächlichen Losreiten starten oder unterwegs pausieren.

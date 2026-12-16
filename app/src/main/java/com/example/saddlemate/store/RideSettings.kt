@@ -100,9 +100,28 @@ class RideSettings @Inject constructor(
     private val _selectedVoiceName = MutableStateFlow(prefs.getString(KEY_VOICE_NAME, null))
     val selectedVoiceName: StateFlow<String?> = _selectedVoiceName.asStateFlow()
 
+    private val _homeStable = MutableStateFlow(loadHomeStable())
+    val homeStable: StateFlow<com.example.saddlemate.domain.HomeStable?> = _homeStable.asStateFlow()
+
     fun setSelectedVoiceName(voiceName: String?) {
         prefs.edit { putString(KEY_VOICE_NAME, voiceName) }
         _selectedVoiceName.value = voiceName
+    }
+
+    fun saveHomeStable(stable: com.example.saddlemate.domain.HomeStable) {
+        prefs.edit {
+            putString(KEY_HOME_NAME, stable.name.trim().ifBlank { "Heimat-Stall" })
+                .putString(KEY_HOME_LAT, stable.lat.toString())
+                .putString(KEY_HOME_LON, stable.lon.toString())
+        }
+        _homeStable.value = stable
+    }
+
+    private fun loadHomeStable(): com.example.saddlemate.domain.HomeStable? {
+        val lat = prefs.getString(KEY_HOME_LAT, null)?.toDoubleOrNull() ?: return null
+        val lon = prefs.getString(KEY_HOME_LON, null)?.toDoubleOrNull() ?: return null
+        val name = prefs.getString(KEY_HOME_NAME, "Heimat-Stall") ?: "Heimat-Stall"
+        return com.example.saddlemate.domain.HomeStable(name = name, lat = lat, lon = lon)
     }
 
     private fun loadRiderProfile(): RiderProfile = RiderProfile(
@@ -126,5 +145,8 @@ class RideSettings @Inject constructor(
         const val KEY_EMERGENCY_PHONE = "emergency_phone"
         const val KEY_HIDDEN_PIN_KEYS = "hidden_pin_keys"
         const val KEY_VOICE_NAME = "tts_voice_name"
+        const val KEY_HOME_NAME = "home_stable_name"
+        const val KEY_HOME_LAT = "home_stable_lat"
+        const val KEY_HOME_LON = "home_stable_lon"
     }
 }

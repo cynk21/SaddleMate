@@ -27,11 +27,18 @@ import com.example.saddlemate.aicompanion.CompanionTurn
 import com.example.saddlemate.aicompanion.RideAiCompanionEngine
 import com.example.saddlemate.aicompanion.RideCompanionContext
 import com.example.saddlemate.aicompanion.TranscriptPolisher
+import com.example.saddlemate.data.remote.CommunityRouteItem
+import com.example.saddlemate.data.remote.FirebaseSyncClient
+import com.example.saddlemate.data.remote.NearbyTrailLoader
 import com.example.saddlemate.domain.HazardMarker
 import com.example.saddlemate.domain.HazardRadarEngine
 import com.example.saddlemate.domain.HazardType
+import com.example.saddlemate.domain.HomeStable
 import com.example.saddlemate.domain.Horse
 import com.example.saddlemate.domain.PinClassifier
+import com.example.saddlemate.domain.RegionGeo
+import com.example.saddlemate.domain.RegionalTrail
+import com.example.saddlemate.store.RegionCacheStore
 import com.example.saddlemate.domain.RadarAlert
 import com.example.saddlemate.domain.RideAnalysis
 import com.example.saddlemate.domain.RelativeSide
@@ -137,7 +144,57 @@ data class CockpitState(
     val companionPendingAction: CompanionAction? = null,
     val companionListening: Boolean = false,
     val companionThinking: Boolean = false,
+    /** Dynamic region & Home Stable offline pack state. */
+    val homeStable: HomeStable? = null,
+    val isAtHomeRegion: Boolean = true,
+    val regionalTrails: List<RegionalTrail> = emptyList(),
+    val regionalCommunityRoutes: List<CommunityRouteItem> = emptyList(),
+    val regionalCommunityPins: List<RideEventEntity> = emptyList(),
+    val regionalLoading: Boolean = false,
+    val regionalStatusLabel: String? = null,
+    val regionStartupPrompt: RegionStartupPrompt? = null,
 )
+
+/** One-time startup confirmation dialog for loading/updating regional trails & community pins. */
+sealed class RegionStartupPrompt {
+    abstract val center: GeoPoint
+    abstract val title: String
+    abstract val message: String
+
+    /** First time at Home Stable or no Home Stable set yet. */
+    data class InitialHomeSetup(
+        override val center: GeoPoint,
+        val hasHomeStable: Boolean,
+    ) : RegionStartupPrompt() {
+        override val title: String = "Umgebung laden"
+        override val message: String = if (hasHomeStable) {
+            "Soll SaddleMate Wanderwege, Reitwege & Community-Pins im 30-km-Umkreis deines Heimat-Stalls laden?"
+        } else {
+            "Möchtest du deinen aktuellen Standort als Heimat-Stall speichern und die Reit-/Wanderwege & Pins im 30-km-Umkreis laden?"
+        }
+    }
+
+    /** Back at Home Stable, and other riders added/updated routes or pins since the last offline pack. */
+    data class HomeUpdateAvailable(
+        override val center: GeoPoint,
+        val newRoutesCount: Int,
+        val newPinsCount: Int,
+    ) : RegionStartupPrompt() {
+        override val title: String = "Neue Daten am Heimat-Stall"
+        override val message: String =
+            "Andere Reiter haben neue Strecken oder Pins in deiner Umgebung gespeichert ($newRoutesCount Routen, $newPinsCount Pins). Möchtest du dein Offline-Paket aktualisieren?"
+    }
+
+    /** Rider travelled away (> 20 km from Home Stable) to a new region. */
+    data class AwayRegionDetected(
+        override val center: GeoPoint,
+        val distanceFromHomeKm: Int,
+    ) : RegionStartupPrompt() {
+        override val title: String = "Neuer Standort (${distanceFromHomeKm} km vom Stall)"
+        override val message: String =
+            "Du bist gerade unterwegs! Sollen Wander-/Reitwege und Pins dieser Umgebung geladen werden? Du kannst wählen, ob sie nur temporär geladen oder auch offline gespeichert werden (deine eigenen Ritte bleiben immer erhalten)."
+    }
+}
 
 /** A hazard that triggered the radar during the ride, with where and when it happened. */
 data class RadarEvent(
@@ -162,17 +219,29 @@ class RideViewModel @Inject constructor(
     private val bleSensor: SensorBridgeBLE,
     private val aiCompanion: RideAiCompanionEngine,
     val companionEntitlement: CompanionEntitlement,
+    private val firebaseSync: FirebaseSyncClient,
+    private val regionCache: RegionCacheStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CockpitState())
     val state: StateFlow<CockpitState> = _state.asStateFlow()
 
-    /** Map marks shown on the map: the horse's notes (taken by tapping) and all voice pins. */
+    private val regionalPinsFlow = MutableStateFlow<List<RideEventEntity>>(emptyList())
+
+    /** Map marks shown on the map: horse's notes, local voice pins, and active-region community pins (30 km). */
     val marks: StateFlow<List<RideEventEntity>> = combine(
         settings.activeHorseId.flatMapLatest { id -> repository.observeNotes(id ?: MockData.horses.first().id) },
         repository.observeVoicePins(),
-    ) { notes, pins -> notes + pins }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        regionalPinsFlow,
+        settings.hiddenPinKeys,
+    ) { notes, localPins, regionPins, hidden ->
+        val base = notes + localPins
+        val baseTimes = base.map { it.timeMillis }.toSet()
+        val extraRegion = regionPins.filterNot { p ->
+            p.timeMillis in baseTimes || "${p.timeMillis}|${p.label}" in hidden
+        }
+        base + extraRegion
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private var job: Job? = null
     private var sensorJob: Job? = null
@@ -197,13 +266,39 @@ class RideViewModel @Inject constructor(
     private var routeLength = 0.0
     private var currentRideId: String? = null
 
+    private var startupRegionChecked = false
+    private var locationJob: Job? = null
+
     init {
+        // Load any saved Home Stable & cached offline region immediately so the app opens fast offline.
+        val savedHome = settings.homeStable.value
+        val cachedHomePack = regionCache.loadHomePack()
+        if (savedHome != null || cachedHomePack != null) {
+            if (cachedHomePack != null) {
+                regionalPinsFlow.value = cachedHomePack.communityPins
+            }
+            _state.value = _state.value.copy(
+                homeStable = savedHome,
+                regionalTrails = cachedHomePack?.trails.orEmpty(),
+                regionalCommunityRoutes = cachedHomePack?.communityRoutes.orEmpty(),
+                regionalCommunityPins = cachedHomePack?.communityPins.orEmpty(),
+                regionalStatusLabel = if (cachedHomePack != null) {
+                    "Heimat-Stall Offline-Paket aktiv (${cachedHomePack.trails.size} Wege)"
+                } else null,
+            )
+        }
+
         // Ensure horses are seeded, keep the active horse in CockpitState in sync,
         // and restore the remembered route + audio mode across app restarts.
         viewModelScope.launch {
             repository.seedIfEmpty()
             if (settings.activeHorseId.value == null) {
                 settings.selectHorse(MockData.horses.first().id)
+            }
+        }
+        viewModelScope.launch {
+            settings.homeStable.collect { home ->
+                _state.value = _state.value.copy(homeStable = home)
             }
         }
         viewModelScope.launch {
@@ -249,11 +344,173 @@ class RideViewModel @Inject constructor(
 
     /** Own position for the map, independent of a ride. Needs the location permission. */
     fun trackOwnPosition() {
-        viewModelScope.launch {
+        if (locationJob?.isActive == true) return
+        locationJob = viewModelScope.launch {
             locationSource.fixes().collect { p ->
                 _state.value = _state.value.copy(ownPosition = p)
                 navigate(p)
+                if (!startupRegionChecked) {
+                    startupRegionChecked = true
+                    evaluateRegionOnStartup(p)
+                }
             }
+        }
+    }
+
+    /**
+     * Runs ONCE per app start after GPS lock:
+     * - If back at Home Stable: clears any temporary away-trip caches (own rides untouched!),
+     *   loads the saved Home Stable offline pack, and silently checks if other riders added
+     *   something new -> only prompts if there is actually an update.
+     * - If > 20 km away from Home Stable: asks whether to load temporary or offline-saved
+     *   trails/community data for this trip.
+     * - If no Home Stable / no pack yet: asks once whether to set Home Stable & load data.
+     */
+    private suspend fun evaluateRegionOnStartup(pos: GeoPoint) {
+        val home = settings.homeStable.value
+        val homePack = regionCache.loadHomePack()
+
+        if (home == null) {
+            _state.value = _state.value.copy(
+                isAtHomeRegion = true,
+                regionStartupPrompt = RegionStartupPrompt.InitialHomeSetup(pos, hasHomeStable = false),
+            )
+            return
+        }
+
+        val distFromHomeKm = RegionGeo.distanceKm(pos.lat, pos.lon, home.lat, home.lon)
+        if (distFromHomeKm <= RegionGeo.HOME_RADIUS_KM) {
+            // Back at Home Stable: delete temporary away-trip trails/routes (own rides in Room are untouched!)
+            regionCache.clearTemporaryAwayData()
+            if (homePack != null && regionCache.hasHomePackFor(home)) {
+                regionalPinsFlow.value = homePack.communityPins
+                _state.value = _state.value.copy(
+                    isAtHomeRegion = true,
+                    regionalTrails = homePack.trails,
+                    regionalCommunityRoutes = homePack.communityRoutes,
+                    regionalCommunityPins = homePack.communityPins,
+                    regionalStatusLabel = "Heimat-Stall „${home.name}“ (${homePack.trails.size} Wege offline)",
+                )
+                // Quietly check Firestore whether other riders added new pins/routes since last save
+                val (freshRoutes, freshPins) = firebaseSync.fetchNearbyCommunityData(home.toGeoPoint())
+                val freshSig = regionCache.computeCloudSignature(freshRoutes, freshPins)
+                if ((freshRoutes.isNotEmpty() || freshPins.isNotEmpty()) && freshSig != homePack.cloudSignature) {
+                    _state.value = _state.value.copy(
+                        regionStartupPrompt = RegionStartupPrompt.HomeUpdateAvailable(
+                            center = home.toGeoPoint(),
+                            newRoutesCount = freshRoutes.size,
+                            newPinsCount = freshPins.size,
+                        ),
+                    )
+                }
+            } else {
+                _state.value = _state.value.copy(
+                    isAtHomeRegion = true,
+                    regionStartupPrompt = RegionStartupPrompt.InitialHomeSetup(home.toGeoPoint(), hasHomeStable = true),
+                )
+            }
+        } else {
+            // Rider is away (> 20 km from Home Stable)
+            val extraPack = regionCache.loadExtraOfflinePack()
+            if (extraPack != null && RegionGeo.distanceKm(pos.lat, pos.lon, extraPack.centerLat, extraPack.centerLon) <= RegionGeo.HOME_RADIUS_KM) {
+                regionalPinsFlow.value = extraPack.communityPins
+                _state.value = _state.value.copy(
+                    isAtHomeRegion = false,
+                    regionalTrails = extraPack.trails,
+                    regionalCommunityRoutes = extraPack.communityRoutes,
+                    regionalCommunityPins = extraPack.communityPins,
+                    regionalStatusLabel = "Unterwegs (Offline-Paket aktiv · ${extraPack.trails.size} Wege)",
+                )
+            } else {
+                _state.value = _state.value.copy(
+                    isAtHomeRegion = false,
+                    regionStartupPrompt = RegionStartupPrompt.AwayRegionDetected(
+                        center = pos,
+                        distanceFromHomeKm = distFromHomeKm.toInt(),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Saves the current GPS position (or given point) as the rider's Home Stable and loads its 30 km offline pack. */
+    fun setHomeStableHere(name: String = "Heimat-Stall") {
+        val pos = _state.value.ownPosition ?: return
+        val stable = HomeStable(name = name.trim().ifBlank { "Heimat-Stall" }, lat = pos.lat, lon = pos.lon)
+        settings.saveHomeStable(stable)
+        loadRegionData(center = pos, saveOffline = true, asHomePack = true)
+    }
+
+    /** Confirms the one-time startup dialog (choosing either offline persistence or temporary-only loading). */
+    fun confirmRegionPrompt(saveOffline: Boolean, setAsHomeStable: Boolean = false) {
+        val prompt = _state.value.regionStartupPrompt ?: return
+        _state.value = _state.value.copy(regionStartupPrompt = null)
+        val asHome = setAsHomeStable || prompt is RegionStartupPrompt.InitialHomeSetup || prompt is RegionStartupPrompt.HomeUpdateAvailable
+        if (setAsHomeStable && settings.homeStable.value == null) {
+            settings.saveHomeStable(HomeStable("Heimat-Stall", prompt.center.lat, prompt.center.lon))
+        }
+        loadRegionData(center = prompt.center, saveOffline = saveOffline, asHomePack = asHome)
+    }
+
+    fun dismissRegionPrompt() {
+        _state.value = _state.value.copy(regionStartupPrompt = null)
+    }
+
+    /** Manually triggers an update check / reload for the Home Stable or current location. */
+    fun refreshRegionManually(saveOffline: Boolean = true) {
+        val home = settings.homeStable.value
+        val pos = _state.value.ownPosition ?: home?.toGeoPoint() ?: return
+        val isHome = home != null && RegionGeo.isNearHome(pos, home)
+        loadRegionData(center = if (isHome) home.toGeoPoint() else pos, saveOffline = saveOffline, asHomePack = isHome)
+    }
+
+    private fun loadRegionData(center: GeoPoint, saveOffline: Boolean, asHomePack: Boolean) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(
+                regionalLoading = true,
+                regionalStatusLabel = "Lade Wander-/Reitwege & Community-Pins im 30-km-Umkreis…",
+            )
+            val trails = NearbyTrailLoader.fetchTrailsAround(appContext, center)
+            val (routes, pins) = firebaseSync.fetchNearbyCommunityData(center)
+            val sig = regionCache.computeCloudSignature(routes, pins)
+            val pack = RegionCacheStore.OfflineRegionPack(
+                regionCell = RegionGeo.cellFor(center.lat, center.lon),
+                centerLat = center.lat,
+                centerLon = center.lon,
+                updatedAtMillis = System.currentTimeMillis(),
+                cloudSignature = sig,
+                trails = trails.map { it.copy(offlineSaved = saveOffline) },
+                communityRoutes = routes,
+                communityPins = pins,
+            )
+
+            if (saveOffline) {
+                if (asHomePack) {
+                    regionCache.saveHomePack(pack)
+                } else {
+                    regionCache.saveExtraOfflinePack(pack)
+                }
+            } else {
+                regionCache.ephemeralRegionCell = pack.regionCell
+                regionCache.ephemeralAwayTrails = trails
+                regionCache.ephemeralAwayRoutes = routes
+                regionCache.ephemeralAwayPins = pins
+            }
+
+            regionalPinsFlow.value = pins
+            val modeText = when {
+                asHomePack && saveOffline -> "Heimat-Stall offline gespeichert (${trails.size} Wege, ${routes.size} Community-Routen)"
+                saveOffline -> "Unterwegs offline gespeichert (${trails.size} Wege, ${routes.size} Community-Routen)"
+                else -> "Temporär geladen (wird zuhause gelöscht · ${trails.size} Wege)"
+            }
+            _state.value = _state.value.copy(
+                isAtHomeRegion = asHomePack,
+                regionalTrails = pack.trails,
+                regionalCommunityRoutes = routes,
+                regionalCommunityPins = pins,
+                regionalLoading = false,
+                regionalStatusLabel = modeText,
+            )
         }
     }
 

@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material3.Button
@@ -33,9 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.saddlemate.data.mock.MockData
 import com.example.saddlemate.data.mock.RouteCatalog
-import com.example.saddlemate.data.mock.RouteInfo
 import com.example.saddlemate.domain.GeneratedLoop
 import com.example.saddlemate.domain.GeoPoint
+import com.example.saddlemate.domain.RegionGeo
+import com.example.saddlemate.domain.RegionalTrail
 import com.example.saddlemate.domain.RouteGenerator
 import com.example.saddlemate.domain.RoutePlanner
 import com.example.saddlemate.domain.TrailSnapRouter
@@ -64,7 +67,7 @@ fun PlannerScreen(
     var useCurrentLocation by remember { mutableStateOf(true) }
     val sharedRides by sharedRidesViewModel.rides.collectAsState(initial = emptyList())
     val rideTracks by sharedRidesViewModel.rideTracks.collectAsState()
-    val communityRoutes by sharedRidesViewModel.communityRoutes.collectAsState(initial = emptyList())
+    val liveCommunityRoutes by sharedRidesViewModel.communityRoutes.collectAsState(initial = emptyList())
 
     Column(
         modifier = Modifier
@@ -94,10 +97,34 @@ fun PlannerScreen(
             return@Column
         }
 
+        // Home Stable & dynamic regional offline-pack control
+        SectionCard(
+            title = rideState.homeStable?.name ?: "Heimat-Stall & Umgebung",
+            subtitle = rideState.regionalStatusLabel
+                ?: "Lege deinen Heimat-Stall fest, damit deine Umgebung offline verfügbar bleibt.",
+            icon = Icons.Filled.Home,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { rideViewModel.setHomeStableHere() },
+                    enabled = rideState.ownPosition != null && !rideState.regionalLoading,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (rideState.homeStable == null) "Hier als Stall setzen" else "Stall hier aktualisieren")
+                }
+                OutlinedButton(
+                    onClick = { rideViewModel.refreshRegionManually(saveOffline = rideState.isAtHomeRegion) },
+                    enabled = !rideState.regionalLoading,
+                ) {
+                    Text(if (rideState.regionalLoading) "Lädt…" else "Aktualisieren")
+                }
+            }
+        }
+
         // Distance & Start point controls
         SectionCard(
             title = "Distanz & Startpunkt",
-            subtitle = "Rundkurse auf echten Wald- & Feldwegen · Katalog im 30-km-Umkreis",
+            subtitle = "Rundkurse auf echten Wald- & Feldwegen · dynamische Umgebung im 30-km-Umkreis",
             icon = Icons.Filled.MyLocation,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -128,12 +155,11 @@ fun PlannerScreen(
             }
         }
 
-        // Stallwechsel / Rundrouten-Generator um aktuellen Standort oder Stall-Zentrum:
-        // Startpunkt wird auf ~500 m Raster gerundet, damit GPS-Drift den Planer nicht springen lässt.
+        val homePoint = rideState.homeStable?.toGeoPoint() ?: GeoPoint(MockData.CENTER_LAT, MockData.CENTER_LON, 0L)
         val rawCenter = if (useCurrentLocation && rideState.ownPosition != null) {
             rideState.ownPosition!!
         } else {
-            GeoPoint(MockData.CENTER_LAT, MockData.CENTER_LON, 0L)
+            homePoint
         }
         val snappedLat = kotlin.math.round(rawCenter.lat * 200.0) / 200.0
         val snappedLon = kotlin.math.round(rawCenter.lon * 200.0) / 200.0
@@ -183,32 +209,96 @@ fun PlannerScreen(
             }
         }
 
-        val matchingCatalog = remember(startCenter.lat, startCenter.lon, distance) {
-            RouteCatalog.withinRadiusKm(context, startCenter, maxRadiusKm = 30.0)
-                .sortedBy { (info, _) -> kotlin.math.abs(info.lengthKm - distance) }
-                .take(5)
-                .map { (info, distKm) ->
-                    CatalogPreviewItem(
-                        info = info,
-                        awayKm = distKm,
-                        surfaceSummary = RouteCatalog.surfaceSummaryGerman(context, info),
-                        points = runCatching { RouteCatalog.load(context, info) }.getOrDefault(emptyList()),
-                    )
-                }
-        }
-        Text("Wanderwege im 30-km-Umkreis", style = MaterialTheme.typography.titleMedium)
-        if (matchingCatalog.isEmpty()) {
-            SectionCard(
-                title = "Keine Katalog-Wanderwege im 30-km-Umkreis",
-                subtitle = "Nutze die Stallwechsel-Rundkurse oben – sie funktionieren überall.",
-                icon = Icons.Filled.Explore,
-            ) {}
-        } else {
-            matchingCatalog.forEach { item ->
-                CatalogRouteCard(item = item, onClick = { onChooseCatalogRoute(item.info.id) })
+        // Dynamically loaded regional riding & hiking trails (OSM Overpass + local offline cache)
+        val regionalTrails = remember(rideState.regionalTrails, startCenter.lat, startCenter.lon, distance) {
+            val fromState = rideState.regionalTrails.filter { trail ->
+                val p = trail.points.firstOrNull() ?: return@filter false
+                RegionGeo.distanceKm(startCenter.lat, startCenter.lon, p.lat, p.lon) <= RegionGeo.NEARBY_RADIUS_KM
+            }
+            if (fromState.isNotEmpty()) {
+                fromState.sortedBy { kotlin.math.abs(it.lengthKm - distance) }.take(8)
+            } else {
+                // Fallback to bundled trails only if within 30 km (never show distant regions!)
+                RouteCatalog.withinRadiusKm(context, startCenter, maxRadiusKm = RegionGeo.NEARBY_RADIUS_KM)
+                    .sortedBy { (info, _) -> kotlin.math.abs(info.lengthKm - distance) }
+                    .take(5)
+                    .map { (info, _) ->
+                        RegionalTrail(
+                            id = "catalog-${info.id}",
+                            name = info.name,
+                            kind = "hiking",
+                            lengthKm = info.lengthKm,
+                            surfaceSummary = RouteCatalog.surfaceSummaryGerman(context, info),
+                            points = runCatching { RouteCatalog.load(context, info) }.getOrDefault(emptyList()),
+                            offlineSaved = false,
+                        )
+                    }
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Reit- & Wanderwege im 30-km-Umkreis", style = MaterialTheme.typography.titleMedium)
+            if (regionalTrails.any { it.offlineSaved }) {
+                StatusBadge(text = "Offline")
+            }
+        }
+        if (regionalTrails.isEmpty()) {
+            SectionCard(
+                title = "Noch keine regionalen Wege geladen",
+                subtitle = "Tippe oben auf „Aktualisieren“ oder „Hier als Stall setzen“, um echte Reit- & Wanderwege für diesen Standort zu laden.",
+                icon = Icons.Filled.CloudDownload,
+            ) {}
+        } else {
+            regionalTrails.forEach { trail ->
+                val awayKm = trail.points.firstOrNull()?.let { p ->
+                    RegionGeo.distanceKm(startCenter.lat, startCenter.lon, p.lat, p.lon)
+                } ?: 0.0
+                SectionCard(
+                    modifier = Modifier.clickable {
+                        if (trail.id.startsWith("catalog-")) {
+                            onChooseCatalogRoute(trail.id.removePrefix("catalog-"))
+                        } else {
+                            onChooseGeneratedRoute(
+                                GeneratedLoop(
+                                    id = trail.id,
+                                    name = trail.name,
+                                    targetKm = trail.lengthKm,
+                                    actualKm = trail.lengthKm,
+                                    surfaceHint = trail.surfaceSummary,
+                                    suitableNote = if (trail.offlineSaved) "Offline gespeichert" else "Dynamisch aus OpenStreetMap geladen",
+                                    points = trail.points,
+                                ),
+                            )
+                        }
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(trail.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        StatusBadge(text = "${"%.1f".format(trail.lengthKm)} km")
+                    }
+                    RouteTrackThumbnail(points = trail.points, height = 96.dp)
+                    Text(
+                        "${trail.surfaceSummary} · ${"%.1f".format(awayKm)} km entfernt",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "Antippen: auf der Karte ansehen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        // Rider's own saved rides are NEVER deleted when switching regions
         val visibleRides = sharedRides.filter { it.visibility != "private" }
         if (visibleRides.isNotEmpty()) {
             Text("Meine Ritte als Route", style = MaterialTheme.typography.titleMedium)
@@ -241,10 +331,12 @@ fun PlannerScreen(
             }
         }
 
-        val nearbyCommunity = remember(communityRoutes, startCenter.lat, startCenter.lon) {
-            communityRoutes.filter { comm ->
+        // Combine cached regional community routes + live Firestore routes within 30 km
+        val nearbyCommunity = remember(rideState.regionalCommunityRoutes, liveCommunityRoutes, startCenter.lat, startCenter.lon) {
+            val all = (rideState.regionalCommunityRoutes + liveCommunityRoutes).distinctBy { it.id }
+            all.filter { comm ->
                 val start = comm.points.firstOrNull() ?: return@filter false
-                RouteCatalog.distanceMeters(startCenter, start) <= 30_000.0
+                RegionGeo.distanceKm(startCenter.lat, startCenter.lon, start.lat, start.lon) <= RegionGeo.NEARBY_RADIUS_KM
             }
         }
         if (nearbyCommunity.isNotEmpty()) {
@@ -260,7 +352,7 @@ fun PlannerScreen(
                                 targetKm = actualKm,
                                 actualKm = actualKm,
                                 surfaceHint = "Von ${comm.authorLabel} geteilt",
-                                suitableNote = "Community-Route aus Cloud Firestore",
+                                suitableNote = "Community-Route aus deiner Umgebung",
                                 points = comm.points,
                             ),
                         )
@@ -278,46 +370,12 @@ fun PlannerScreen(
                     Text("Geteilt von ${comm.authorLabel}", style = MaterialTheme.typography.bodySmall)
                 }
             }
+        } else {
+            SectionCard(
+                title = "Keine Community-Routen im 30-km-Umkreis",
+                subtitle = "Öffentliche Ritte anderer Reiter in dieser Region erscheinen hier automatisch nach Bestätigung.",
+                icon = Icons.Filled.Explore,
+            ) {}
         }
-    }
-}
-
-private data class CatalogPreviewItem(
-    val info: RouteInfo,
-    val awayKm: Double,
-    val surfaceSummary: String,
-    val points: List<GeoPoint>,
-)
-
-@Composable
-private fun CatalogRouteCard(
-    item: CatalogPreviewItem,
-    onClick: () -> Unit,
-) {
-    val status = if (item.info.gapMeters == 0) "Geschlossen" else "Lücke ${item.info.gapMeters} m"
-    SectionCard(modifier = Modifier.clickable(onClick = onClick)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(item.info.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            StatusBadge(text = "${"%.1f".format(item.info.lengthKm)} km")
-        }
-        RouteTrackThumbnail(points = item.points, height = 96.dp)
-        Text(
-            "$status · ${"%.1f".format(item.awayKm)} km entfernt",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Text(
-            "Wege: ${item.surfaceSummary}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            "Antippen: auf der Karte ansehen",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
     }
 }

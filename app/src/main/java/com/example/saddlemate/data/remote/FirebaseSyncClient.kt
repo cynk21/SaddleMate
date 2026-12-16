@@ -362,6 +362,75 @@ class FirebaseSyncClient @Inject constructor(
         awaitClose { reg.remove() }
     }
 
+    /**
+     * One-shot fetch of community pins and community routes within [radiusKm] of [center].
+     * Used once at startup (or when the rider explicitly confirms a region update) so we only
+     * pull relevant nearby trails/pins instead of downloading the whole country.
+     */
+    suspend fun fetchNearbyCommunityData(
+        center: GeoPoint,
+        radiusKm: Double = com.example.saddlemate.domain.RegionGeo.NEARBY_RADIUS_KM,
+    ): Pair<List<CommunityRouteItem>, List<RideEventEntity>> = withContext(Dispatchers.IO) {
+        val routes = runCatching {
+            val db = Firebase.firestore("saddlemate-db")
+            val snap = db.collection("communityRoutes").limit(100).get().await()
+            snap.documents.mapNotNull { doc ->
+                val rideId = doc.getString("rideId") ?: doc.id
+                val uid = doc.getString("uid") ?: ""
+                val author = doc.getString("authorLabel") ?: "Community"
+                val name = doc.getString("name")?.ifBlank { "Community-Ritt" } ?: "Community-Ritt"
+                val dist = doc.getDouble("distanceMeters") ?: 0.0
+                val created = doc.getLong("createdAtMillis") ?: 0L
+                val ptsStr = doc.getString("points") ?: return@mapNotNull null
+                val pts = parseEncodedPoints(ptsStr)
+                val first = pts.firstOrNull() ?: return@mapNotNull null
+                if (pts.size < 2) return@mapNotNull null
+                if (com.example.saddlemate.domain.RegionGeo.distanceKm(center.lat, center.lon, first.lat, first.lon) > radiusKm) {
+                    return@mapNotNull null
+                }
+                CommunityRouteItem(
+                    id = "comm-$rideId",
+                    uid = uid,
+                    authorLabel = author,
+                    name = name,
+                    distanceMeters = dist,
+                    points = pts,
+                    createdAtMillis = created,
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        val pins = runCatching {
+            val db = Firebase.firestore("saddlemate-db")
+            val snap = db.collection("communityPins").limit(200).get().await()
+            snap.documents.mapNotNull { doc ->
+                val lat = doc.getDouble("lat") ?: return@mapNotNull null
+                val lon = doc.getDouble("lon") ?: return@mapNotNull null
+                if (com.example.saddlemate.domain.RegionGeo.distanceKm(center.lat, center.lon, lat, lon) > radiusKm) {
+                    return@mapNotNull null
+                }
+                val timeMillis = doc.getLong("timeMillis") ?: 0L
+                val type = doc.getString("type") ?: "NOTE"
+                val label = doc.getString("label") ?: return@mapNotNull null
+                val note = doc.getString("note") ?: ""
+                val pinId = doc.getLong("pinId") ?: (doc.id.hashCode().toLong() and 0x7fffffffL)
+                RideEventEntity(
+                    id = pinId,
+                    rideId = "community-pins",
+                    lat = lat,
+                    lon = lon,
+                    timeMillis = timeMillis,
+                    type = type,
+                    label = label,
+                    note = note,
+                    source = "COMMUNITY",
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        routes to pins
+    }
+
     suspend fun syncAll(
         tickets: List<FeedbackNoteEntity>,
         rides: List<RideEntity>,

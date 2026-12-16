@@ -163,15 +163,27 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
     // Set when the rider picks "Sprach-Pin" from the mark menu: the pin goes to this tapped point.
     var voicePinAt by remember { mutableStateOf<GeoPoint?>(null) }
 
-    // Every catalogued route, with its points and surface stretches.
-    val loadedRoutes = remember {
-        RouteCatalog.routes.map { info ->
+    // Regional trails are loaded dynamically around the rider's location (or Home Stable offline pack)
+    // instead of always displaying hard-coded Spreewald routes everywhere.
+    val activeCenter = state.ownPosition ?: state.homeStable?.toGeoPoint()
+    val nearbyBundledRoutes = remember(activeCenter?.lat?.let { kotlin.math.round(it * 20.0) }, activeCenter?.lon?.let { kotlin.math.round(it * 20.0) }) {
+        val c = activeCenter ?: return@remember emptyList()
+        RouteCatalog.withinRadiusKm(context, c, maxRadiusKm = 30.0).map { (info, _) ->
             LoadedRoute(info, RouteCatalog.load(context, info), SurfaceData.load(context, info))
         }
     }
-    val defaultRoute = loadedRoutes.first { it.info.id == RouteCatalog.default.id }
-    val route = defaultRoute.points
-    val hazards = remember(route) { MockData.weinbergHazards(route) }
+    val defaultRoutePts = remember { RouteCatalog.load(context, RouteCatalog.default) }
+    val hazards = remember(activeCenter?.lat, activeCenter?.lon) {
+        val c = activeCenter
+        val weinbergStart = defaultRoutePts.firstOrNull()
+        if (c != null && weinbergStart != null &&
+            com.example.saddlemate.domain.RegionGeo.distanceKm(c.lat, c.lon, weinbergStart.lat, weinbergStart.lon) <= 30.0
+        ) {
+            MockData.weinbergHazards(defaultRoutePts)
+        } else {
+            emptyList()
+        }
+    }
 
     // Location: ask once, then follow the own position on the map.
     val locationLauncher = rememberLauncherForActivityResult(
@@ -216,9 +228,11 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
                             MarkIconBitmaps.register(ctx, loaded)
                             style = loaded
                         }
-                        val mid = route[route.size / 2]
+                        val initialTarget = state.ownPosition
+                            ?: state.homeStable?.toGeoPoint()
+                            ?: GeoPoint(MockData.CENTER_LAT, MockData.CENTER_LON, 0L)
                         map.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(mid.lat, mid.lon))
+                            .target(LatLng(initialTarget.lat, initialTarget.lon))
                             .zoom(14.0)
                             .build()
                         // A movement by the rider (not by the app) stops the camera from following.
@@ -427,19 +441,20 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
         }
     }
 
-    LaunchedEffect(style, state.selectedRouteId) {
-        style?.let { drawRoutes(it, loadedRoutes, state.selectedRouteId) }
+    LaunchedEffect(style, nearbyBundledRoutes, state.regionalTrails, state.selectedRouteId) {
+        style?.let { s ->
+            drawRoutes(s, nearbyBundledRoutes, state.selectedRouteId)
+            drawRegionalTrails(s, state.regionalTrails)
+        }
     }
 
-    // Surface is always on for every route in view. It is drawn from zoom 13 on, so the map
-    // stays calm when zoomed out.
     // Ground layer from the map tiles: paved and unpaved ways across the whole view.
     LaunchedEffect(style, showGround) {
         style?.let { drawGroundLayer(it, visible = showGround) }
     }
 
-    LaunchedEffect(style, loadedRoutes) {
-        style?.let { drawSurface(it, loadedRoutes.flatMap { r -> r.surfaces }, visible = true) }
+    LaunchedEffect(style, nearbyBundledRoutes) {
+        style?.let { drawSurface(it, nearbyBundledRoutes.flatMap { r -> r.surfaces }, visible = true) }
     }
 
     LaunchedEffect(state.trail, style) {
@@ -638,6 +653,51 @@ fun MapScreen(viewModel: RideViewModel = rideViewModelShared()) {
             },
             confirmButton = {},
             dismissButton = { OutlinedButton(onClick = { pendingTap = null }) { Text("Abbrechen") } },
+        )
+    }
+
+    // One-time startup confirmation dialog for loading / updating regional trails & community pins
+    state.regionStartupPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissRegionPrompt() },
+            title = { Text(prompt.title) },
+            text = { Text(prompt.message) },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when (prompt) {
+                        is com.example.saddlemate.ui.viewmodels.RegionStartupPrompt.InitialHomeSetup -> {
+                            Button(
+                                onClick = { viewModel.confirmRegionPrompt(saveOffline = true, setAsHomeStable = true) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(if (prompt.hasHomeStable) "Offline speichern & laden" else "Als Heimat-Stall offline speichern") }
+                            OutlinedButton(
+                                onClick = { viewModel.confirmRegionPrompt(saveOffline = false, setAsHomeStable = false) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Nur temporär laden") }
+                        }
+                        is com.example.saddlemate.ui.viewmodels.RegionStartupPrompt.HomeUpdateAvailable -> {
+                            Button(
+                                onClick = { viewModel.confirmRegionPrompt(saveOffline = true, setAsHomeStable = false) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Offline-Paket aktualisieren") }
+                        }
+                        is com.example.saddlemate.ui.viewmodels.RegionStartupPrompt.AwayRegionDetected -> {
+                            Button(
+                                onClick = { viewModel.confirmRegionPrompt(saveOffline = false, setAsHomeStable = false) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Nur temporär laden (später löschen)") }
+                            OutlinedButton(
+                                onClick = { viewModel.confirmRegionPrompt(saveOffline = true, setAsHomeStable = false) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Auch offline verfügbar machen") }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.dismissRegionPrompt() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Später") }
+                }
+            },
         )
     }
 }
@@ -1173,6 +1233,33 @@ private fun drawEvents(style: Style, events: List<RadarEvent>, visible: Boolean)
             PropertyFactory.circleColor("#D32F2F"),
             PropertyFactory.circleStrokeColor("#FFFFFF"),
             PropertyFactory.circleStrokeWidth(3f),
+        ),
+    )
+}
+
+private const val REGIONAL_TRAIL_SOURCE_ID = "regional-trails-source"
+private const val REGIONAL_TRAIL_LAYER_ID = "regional-trails-layer"
+
+/** Draws dynamically fetched regional OSM riding & hiking trails (dashed olive/teal lines). */
+private fun drawRegionalTrails(style: Style, trails: List<com.example.saddlemate.domain.RegionalTrail>) {
+    clearLayer(style, REGIONAL_TRAIL_SOURCE_ID, listOf(REGIONAL_TRAIL_LAYER_ID))
+    val valid = trails.filter { it.points.size >= 2 }
+    if (valid.isEmpty()) return
+    val features = valid.map { t ->
+        Feature.fromGeometry(
+            LineString.fromLngLats(t.points.map { Point.fromLngLat(it.lon, it.lat) }),
+        ).apply {
+            addStringProperty("name", t.name)
+            addStringProperty("kind", t.kind)
+        }
+    }
+    style.addSource(GeoJsonSource(REGIONAL_TRAIL_SOURCE_ID, FeatureCollection.fromFeatures(features)))
+    style.addLayer(
+        LineLayer(REGIONAL_TRAIL_LAYER_ID, REGIONAL_TRAIL_SOURCE_ID).withProperties(
+            PropertyFactory.lineColor("#00796B"),
+            PropertyFactory.lineWidth(3.0f),
+            PropertyFactory.lineOpacity(0.75f),
+            PropertyFactory.lineDasharray(arrayOf(3f, 2f)),
         ),
     )
 }
